@@ -19,9 +19,8 @@ const builder = root.loadSync("./proto/dota_match_metadata.proto", {
 const CDOTAMatchMetadataFile = builder.lookupType("CDOTAMatchMetadataFile");
 
 export class MetaFetcher extends MatchFetcherBase<Record<string, any>> {
-  getData = async (matchId: number) => {
-    const result = await this.fetchData(matchId);
-    return result.data;
+  getData = async (_matchId: number) => {
+    return null;
   };
   fetchData = async (matchId: number) => {
     const gcdata = await gcFetcher.getData(matchId);
@@ -40,38 +39,48 @@ export class MetaFetcher extends MatchFetcherBase<Record<string, any>> {
     // parse: ~50ms
     // If we want to cache meta files, we can cache the bz2 versions and it won't add very much parse time
     const start = Date.now();
-    const resp = await fetch(url);
+    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!resp.ok) {
+      return { data: null, error: `meta fetch failed: ${resp.status}` };
+    }
     const bzIn = Buffer.from(await resp.arrayBuffer());
     // Detect compression by magic bytes rather than URL extension: Valve switched
     // meta files from bzip2 to Zstandard around 2026-07-27, keeping the .bz2 extension
     const isZstd = bzIn.length >= 4 && bzIn.readUInt32LE(0) === 0xfd2fb528;
+    const isBzip2 =
+      bzIn.length >= 3 &&
+      bzIn[0] === 0x42 &&
+      bzIn[1] === 0x5a &&
+      bzIn[2] === 0x68;
     let outBuf: Buffer;
-    if (isZstd) {
-      outBuf = zstdDecompressSync(bzIn);
-    } else {
-      const bz = spawn(`bunzip2`);
-      bz.stdin.write(bzIn);
-      bz.stdin.end();
-      outBuf = await buffer(bz.stdout);
+    try {
+      if (isZstd) {
+        outBuf = zstdDecompressSync(bzIn);
+      } else if (isBzip2) {
+        const bz = spawn(`bunzip2`);
+        bz.stdin.on("error", () => {});
+        bz.stdin.write(bzIn);
+        bz.stdin.end();
+        outBuf = await buffer(bz.stdout);
+      } else {
+        return { data: null, error: "invalid meta archive format" };
+      }
+      if (!outBuf.length) {
+        return { data: null, error: "empty decompressed meta" };
+      }
+      const message: any = CDOTAMatchMetadataFile.decode(outBuf);
+      // This is encrypted in some way, see https://github.com/thedanill/dota_crypto (may require Dota plus subscription to request key)
+      delete message.private_metadata;
+      const end = Date.now();
+      console.log("[METAPARSE] %dms", end - start);
+      if (message) {
+        // Count the number of meta parses
+        redisCount("meta_parse");
+      }
+      return { data: message, error: null };
+    } catch (e: any) {
+      return { data: null, error: e?.message ?? String(e) };
     }
-    const message: any = CDOTAMatchMetadataFile.decode(outBuf);
-    // message.metadata.teams.forEach((team) => {
-    //   team.players.forEach((player) => {
-    //     player.equipped_econ_items?.forEach((item) => {
-    // delete item.attribute;
-    //     });
-    //   });
-    // });
-    // This is encrypted in some way, see https://github.com/thedanill/dota_crypto (may require Dota plus subscription to request key)
-    delete message.private_metadata;
-    const end = Date.now();
-    console.log("[METAPARSE] %dms", end - start);
-    if (message) {
-      // Count the number of meta parses
-      redisCount("meta_parse");
-    }
-    // Return the info, it may be null if we failed at any step or meta isn't available
-    return { data: message, error: null };
   };
   checkAvailable = () => {
     throw new Error("not implemented");
