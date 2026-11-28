@@ -1,11 +1,15 @@
 import config from "../../config.ts";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip as gzipCb, gunzip as gunzipCb } from "node:zlib";
 import redis, { redisCount } from "./redis.ts";
 import {
   S3Client,
   type S3UploadedObjectInfo,
   type S3Errors,
 } from "@bradenmacdonald/s3-lite-client";
+
+const gzip = promisify(gzipCb);
+const gunzip = promisify(gunzipCb);
 
 type ArchiveType = "match" | "blob";
 class Archive {
@@ -41,7 +45,7 @@ class Archive {
       const cache = await redis?.getBuffer(`cache5:${key}`);
       if (cache) {
         redisCount(`cache_${key.split("_")[1]}_hit` as MetricName);
-        return gunzipSync(cache);
+        return gunzip(cache);
       }
     }
     let buffer: Buffer | undefined;
@@ -79,7 +83,7 @@ class Archive {
     }
     redisCount("archive_hit");
     redisCount("archive_read_bytes", buffer.length);
-    const unzip = gunzipSync(buffer);
+    const unzip = await gunzip(buffer);
     if (config.NODE_ENV === "development" || config.NODE_ENV === "test") {
       console.log(
         "[ARCHIVE] %s: read %s bytes, decompressed %s bytes",
@@ -103,7 +107,7 @@ class Archive {
         "[ARCHIVE] Tried to archive small blob so something is probably wrong",
       );
     }
-    const zip = gzipSync(blob);
+    const zip = await gzip(blob);
     let result;
     try {
       // if (ifNotExists) {

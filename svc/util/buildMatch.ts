@@ -5,7 +5,7 @@ import {
   computeMatchData,
   estimatePositions,
 } from "./compute.ts";
-import { buildReplayUrl, isTurbo } from "./utility.ts";
+import { averageMedal, buildReplayUrl, isTurbo } from "./utility.ts";
 import redis, { redisCount } from "../store/redis.ts";
 import db from "../store/db.ts";
 import { benchmarks } from "./benchmarksUtil.ts";
@@ -94,72 +94,137 @@ async function getProMatchInfo(match: Match): Promise<ProMatchInfo> {
 /**
  * Adds benchmark data to the players in a match
  * */
-export async function getPlayerBenchmarks(m: Match) {
+export async function getPlayerBenchmarks(
+  m: Match,
+  bracketOverride?: number | null,
+) {
   const turbo = isTurbo(m);
   // Bracket 1-8 from the average rank of the players, matching what the
   // write side does in counts.ts (turbo only has global benchmarks)
-  const { avg } = turbo ? { avg: null } : await getMatchRankTier(db, m.players);
-  const bracket = avg ? Math.floor(avg / 10) : null;
-  return Promise.all(
-    m.players.map(async (p) => {
-      const result: Record<
-        string,
-        { raw?: number; pct?: number; pct_bracket?: number }
-      > = {};
-      for (let metric of Object.keys(benchmarks)) {
-        result[metric] = {};
-        // Use data from previous epoch
-        let key = [
-          "benchmarks",
-          getStartOfBlockMinutes(
-            Number(config.BENCHMARK_RETENTION_MINUTES),
-            -1,
-          ),
-          metric,
-          p.hero_id,
-          turbo ? "turbo" : "",
-        ].join(":");
-        const backupKey = [
-          "benchmarks",
-          getStartOfBlockMinutes(Number(config.BENCHMARK_RETENTION_MINUTES), 0),
-          metric,
-          p.hero_id,
-          turbo ? "turbo" : "",
-        ].join(":");
-        const raw = benchmarks[metric](m, p);
-        result[metric] = {
-          raw,
-        };
-        const exists = await redis.exists(key);
-        if (exists === 0) {
-          // No data, use backup key (current epoch)
-          key = backupKey;
-        }
-        const card = await redis.zcard(key);
-        if (raw !== undefined && raw !== null && !Number.isNaN(Number(raw))) {
-          const count = await redis.zcount(key, "0", raw);
-          // deaths_per_min is the one metric where lower is better, so its
-          // percentile is the share of players with a higher value
-          const pct =
-            metric === "deaths_per_min" ? 1 - count / card : count / card;
-          result[metric].pct = pct;
-          if (bracket) {
-            // Same distribution restricted to this match's rank bracket
-            const bracketKey = `${key}:${bracket}`;
-            const bracketCard = await redis.zcard(bracketKey);
-            if (bracketCard > 0) {
-              const bracketCount = await redis.zcount(bracketKey, "0", raw);
-              result[metric].pct_bracket =
-                metric === "deaths_per_min"
-                  ? 1 - bracketCount / bracketCard
-                  : bracketCount / bracketCard;
-            }
-          }
+  let bracket: number | null;
+  if (turbo) {
+    bracket = null;
+  } else if (bracketOverride !== undefined) {
+    bracket = bracketOverride;
+  } else {
+    const { avg } = await getMatchRankTier(db, m.players);
+    bracket = avg ? Math.floor(avg / 10) : null;
+  }
+
+  const retention = Number(config.BENCHMARK_RETENTION_MINUTES);
+  const prevEpoch = getStartOfBlockMinutes(retention, -1);
+  const currEpoch = getStartOfBlockMinutes(retention, 0);
+  const turboSuffix = turbo ? "turbo" : "";
+  const metricNames = Object.keys(benchmarks);
+
+  type Entry = {
+    playerIdx: number;
+    metric: string;
+    prevKey: string;
+    currKey: string;
+    raw: number | undefined;
+    hasRaw: boolean;
+    key: string;
+    card: number;
+  };
+
+  const results: Record<
+    string,
+    { raw?: number; pct?: number; pct_bracket?: number }
+  >[] = m.players.map(() => ({}));
+  const entries: Entry[] = [];
+
+  const cardPipe = redis.pipeline();
+  for (let i = 0; i < m.players.length; i += 1) {
+    const p = m.players[i];
+    for (const metric of metricNames) {
+      const prevKey = [
+        "benchmarks",
+        prevEpoch,
+        metric,
+        p.hero_id,
+        turboSuffix,
+      ].join(":");
+      const currKey = [
+        "benchmarks",
+        currEpoch,
+        metric,
+        p.hero_id,
+        turboSuffix,
+      ].join(":");
+      const raw = benchmarks[metric](m, p);
+      results[i][metric] = { raw };
+      const hasRaw =
+        raw !== undefined && raw !== null && !Number.isNaN(Number(raw));
+      entries.push({
+        playerIdx: i,
+        metric,
+        prevKey,
+        currKey,
+        raw,
+        hasRaw,
+        key: prevKey,
+        card: 0,
+      });
+      cardPipe.zcard(prevKey);
+      cardPipe.zcard(currKey);
+    }
+  }
+
+  const cardRes = await cardPipe.exec();
+  const countPipe = redis.pipeline();
+  const countEntries: Entry[] = [];
+
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    const prevCard = Number(cardRes?.[idx * 2]?.[1] ?? 0);
+    const currCard = Number(cardRes?.[idx * 2 + 1]?.[1] ?? 0);
+    if (prevCard > 0) {
+      entry.key = entry.prevKey;
+      entry.card = prevCard;
+    } else {
+      entry.key = entry.currKey;
+      entry.card = currCard;
+    }
+    if (entry.hasRaw) {
+      countEntries.push(entry);
+      countPipe.zcount(entry.key, "0", entry.raw!);
+      if (bracket) {
+        const bracketKey = `${entry.key}:${bracket}`;
+        countPipe.zcard(bracketKey);
+        countPipe.zcount(bracketKey, "0", entry.raw!);
+      }
+    }
+  }
+
+  if (countEntries.length > 0) {
+    const countRes = await countPipe.exec();
+    const stride = bracket ? 3 : 1;
+    for (let idx = 0; idx < countEntries.length; idx += 1) {
+      const entry = countEntries[idx];
+      const base = idx * stride;
+      const count = Number(countRes?.[base]?.[1] ?? 0);
+      // deaths_per_min is the one metric where lower is better, so its
+      // percentile is the share of players with a higher value
+      const pct =
+        entry.metric === "deaths_per_min"
+          ? 1 - count / entry.card
+          : count / entry.card;
+      results[entry.playerIdx][entry.metric].pct = pct;
+      if (bracket) {
+        const bracketCard = Number(countRes?.[base + 1]?.[1] ?? 0);
+        if (bracketCard > 0) {
+          const bracketCount = Number(countRes?.[base + 2]?.[1] ?? 0);
+          results[entry.playerIdx][entry.metric].pct_bracket =
+            entry.metric === "deaths_per_min"
+              ? 1 - bracketCount / bracketCard
+              : bracketCount / bracketCard;
         }
       }
-      return result;
-    }),
-  );
+    }
+  }
+
+  return results;
 }
 
 async function getPlayerDetails(match: Match | ParsedMatch) {
@@ -197,15 +262,17 @@ async function getPlayerDetails(match: Match | ParsedMatch) {
 
 async function getCosmetics(match: Match | ParsedMatch) {
   if ("cosmetics" in match && match.cosmetics) {
-    return Promise.all(
-      Object.keys(match.cosmetics).map(async (itemId) => {
-        const { rows } = await db.query(
-          "SELECT * FROM cosmetics WHERE item_id = $1",
-          [itemId],
-        );
-        return rows[0];
-      }),
+    const itemIds = Object.keys(match.cosmetics)
+      .map(Number)
+      .filter((id) => Number.isInteger(id));
+    if (!itemIds.length) {
+      return [];
+    }
+    const { rows } = await db.query(
+      "SELECT * FROM cosmetics WHERE item_id = ANY($1::int[])",
+      [itemIds],
     );
+    return rows;
   }
   return null;
 }
@@ -247,14 +314,18 @@ export async function buildMatch(
     return null;
   }
   match.od_data = odData;
-  const [players, prodata, cosmetics, metadata, playerBenchmarks] =
-    await Promise.all([
-      getPlayerDetails(match),
-      getProMatchInfo(match),
-      getCosmetics(match),
-      getMeta(options.meta ? matchId : undefined),
-      getPlayerBenchmarks(match),
-    ]);
+  const [players, prodata, cosmetics, metadata] = await Promise.all([
+    getPlayerDetails(match),
+    getProMatchInfo(match),
+    getCosmetics(match),
+    getMeta(options.meta ? matchId : undefined),
+  ]);
+  const rankTiers = players
+    .map((p) => p.rank_tier)
+    .filter((r): r is number => Boolean(r));
+  const avgRank = rankTiers.length ? averageMedal(rankTiers) : null;
+  const bracket = avgRank ? Math.floor(avgRank / 10) : null;
+  const playerBenchmarks = await getPlayerBenchmarks(match, bracket);
   let matchResult: Match | ParsedMatch = {
     ...match,
     ...prodata,
@@ -299,11 +370,5 @@ export async function buildMatch(
       JSON.stringify(matchResult),
     );
   }
-  // if (config.NODE_ENV === 'development' || config.NODE_ENV === 'test') {
-  //   await fs.writeFile(
-  //     './json/' + matchId + '_output.json',
-  //     JSON.stringify(matchResult, null, 2),
-  //   );
-  // }
   return matchResult;
 }
