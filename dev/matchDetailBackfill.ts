@@ -68,9 +68,16 @@ async function fetchSeqNumsFromStratz(
   return result;
 }
 
-const { rows } = await db.query<{ match_id: number }>(
-  "SELECT DISTINCT match_id FROM player_match_history WHERE retries >= 10 ORDER BY match_id DESC",
-);
+const client = await db.connect();
+let rows: { match_id: number }[];
+try {
+  await client.query("SET statement_timeout = 0");
+  ({ rows } = await client.query<{ match_id: number }>(
+    "SELECT DISTINCT match_id FROM player_match_history WHERE retries >= 10 ORDER BY match_id DESC",
+  ));
+} finally {
+  client.release();
+}
 const matchIds = rows.map((r) => Number(r.match_id));
 console.log(
   "[BACKFILL] found %s unique matches with retries >= 10",
