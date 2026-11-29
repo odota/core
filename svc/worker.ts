@@ -631,25 +631,6 @@ WHERE database = 'yasp' AND active;
   },
 };
 
-// Get list of backend processes
-apps.forEach((app) => {
-  // Add a check for each's health status
-  if (!app.health_exempt) {
-    health[app.name] = async () => {
-      // processes refresh keys as they run
-      // Store the duration of the run
-      // Set expire to HEALTH_TIMEOUT, so can use TTL to find the timestamp
-      const run = await redis.get("lastRun:" + app.name);
-      const limit = Number(config.HEALTH_TIMEOUT);
-      const metric = run ? Math.floor(Number(run) / 1000) : limit;
-      return {
-        metric,
-        limit,
-      };
-    };
-  }
-});
-
 async function monitor() {
   const result: Record<string, Metric> = {};
   for (let [key, value] of Object.entries(health)) {
@@ -732,11 +713,29 @@ const tasks: [() => Promise<void>, number][] = [
   // [autoReconcile, 10000],
 ];
 
+tasks.forEach(([fn]) => {
+  health[fn.name] = async () => {
+    const run = await redis.get("lastRun:" + fn.name);
+    const limit = Number(config.HEALTH_TIMEOUT);
+    const metric = run ? Math.floor(Number(run) / 1000) : limit;
+    return {
+      metric,
+      limit,
+    };
+  };
+});
+
 await Promise.all(
   tasks.map(([fn, interval]) => {
     const safeFn = async () => {
+      const start = Date.now();
       try {
         await fn();
+        await redis.setex(
+          "lastRun:" + fn.name,
+          config.HEALTH_TIMEOUT,
+          Date.now() - start,
+        );
       } catch (e) {
         console.error("[%s] error:", fn.name, e);
       }

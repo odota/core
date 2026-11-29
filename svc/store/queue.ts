@@ -4,12 +4,12 @@ import config from "../../config.ts";
 import { Client } from "pg";
 import { exhaustive, styleText } from "../util/utility.ts";
 
-export async function runReliableQueueBatch<T>(
+export async function runReliableQueue<T = any>(
   queueName: QueueName,
   parallelism: number,
-  batchSize: number,
-  processor: (batch: T[], i: number) => Promise<boolean>,
+  processor: (jobs: T[], metadata: JobMetadata[]) => Promise<boolean>,
   getCapacity?: () => Promise<number>,
+  batchSize = 1,
 ) {
   const executor = async (i: number) => {
     let consumer: Client | null = null;
@@ -30,7 +30,6 @@ export async function runReliableQueueBatch<T>(
         });
         await consumer.connect();
       }
-      const start = Date.now();
       await consumer.query("BEGIN TRANSACTION");
       const result = await consumer.query(
         `
@@ -53,8 +52,16 @@ export async function runReliableQueueBatch<T>(
         try {
           const success = await processor(
             jobs.map((j) => j.data as T),
-            i,
+            jobs.map((j) => ({
+              priority: j.priority,
+              attempts: j.attempts,
+              timestamp: j.timestamp,
+              jobId: j.id,
+              i,
+            })),
           );
+          // If the processor returns true or out of attempts, it's successful and we should delete the job and then commit
+          // Otherwise, it's an expected failure and we should commit the transaction to consume an attempt
           const deleteIds = success
             ? jobs.map((j) => j.id)
             : jobs.filter((j) => j.attempts <= 0).map((j) => j.id);
@@ -65,99 +72,6 @@ export async function runReliableQueueBatch<T>(
             );
           }
           await consumer.query("COMMIT");
-          try {
-            const end = Date.now();
-            await redis.setex(
-              "lastRun:" + config.APP_NAME,
-              config.HEALTH_TIMEOUT,
-              end - start,
-            );
-          } catch (e) {
-            console.log("Failed to update Redis with lastRun");
-          }
-        } catch (e) {
-          console.log(e);
-          await consumer.query("ROLLBACK");
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-      } else {
-        await consumer.query("COMMIT");
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    }
-  };
-  await Promise.all([...Array(parallelism).keys()].map((_, i) => executor(i)));
-}
-
-export async function runReliableQueue(
-  queueName: QueueName,
-  parallelism: number,
-  processor: (job: any, metadata: JobMetadata) => Promise<boolean>,
-  getCapacity?: () => Promise<number>,
-) {
-  const executor = async (i: number) => {
-    let consumer: Client | null = null;
-    while (true) {
-      // If we have a way to measure capacity, throttle the processing speed based on capacity
-      if (getCapacity && i >= (await getCapacity())) {
-        if (consumer) {
-          await consumer.end();
-          consumer = null;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-        continue;
-      }
-      if (!consumer) {
-        consumer = new Client({
-          connectionString: config.POSTGRES_URL,
-          application_name: `odota-${config.APP_NAME || "unknown"}-queue`,
-        });
-        await consumer.connect();
-      }
-      const start = Date.now();
-      await consumer.query("BEGIN TRANSACTION");
-      const result = await consumer.query(
-        `
-      UPDATE queue SET attempts = attempts - 1, next_attempt_time = $1
-      WHERE id = (
-      SELECT id
-      FROM queue
-      WHERE type = $2
-      AND (next_attempt_time IS NULL OR next_attempt_time < now())
-      ORDER BY priority ASC NULLS LAST, id ASC
-      FOR UPDATE SKIP LOCKED
-      LIMIT 1
-      )
-      RETURNING *
-      `,
-        [new Date(Date.now() + 3 * 60 * 1000), queueName],
-      );
-      const job = result?.rows?.[0];
-      if (job) {
-        try {
-          const success = await processor(job.data, {
-            priority: job.priority,
-            attempts: job.attempts,
-            timestamp: job.timestamp,
-            jobId: job.id,
-            i,
-          });
-          // If the processor returns true or out of attempts, it's successful and we should delete the job and then commit
-          // Otherwise, it's an expected failure and we should commit the transaction to consume an attempt
-          if (success || job.attempts <= 0) {
-            await consumer.query("DELETE FROM queue WHERE id = $1", [job.id]);
-          }
-          await consumer.query("COMMIT");
-          try {
-            const end = Date.now();
-            await redis.setex(
-              "lastRun:" + config.APP_NAME,
-              config.HEALTH_TIMEOUT,
-              end - start,
-            );
-          } catch (e) {
-            console.log('Failed to update Redis with lastRun');
-          }
         } catch (e) {
           console.log(e);
           // If the processor crashes unexpectedly, we should rollback the transaction to not consume an attempt
@@ -166,7 +80,6 @@ export async function runReliableQueue(
         }
       } else {
         await consumer.query("COMMIT");
-        // console.log('no job available, waiting');
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
@@ -187,11 +100,6 @@ export async function runInLoop(func: () => Promise<void>, delay: number) {
     await func();
     const end = Date.now();
     console.log("%s: %dms", func.name, end - start);
-    await redis.setex(
-      "lastRun:" + config.APP_NAME,
-      config.HEALTH_TIMEOUT,
-      end - start,
-    );
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }

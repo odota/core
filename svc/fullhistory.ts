@@ -16,7 +16,10 @@ await runReliableQueue(
   // async () => redis.zcard('registry:proxy') * 5,
 );
 
-async function processFullHistory(job: FullHistoryJob, metadata: JobMetadata) {
+async function processFullHistory(
+  [job]: FullHistoryJob[],
+  [metadata]: JobMetadata[],
+) {
   const player = job;
   if (
     Number(player.account_id) === 0 ||

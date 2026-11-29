@@ -63,13 +63,4 @@ while (true) {
       }
     }
   }
-  try {
-    await redis.setex(
-      "lastRun:" + config.APP_NAME,
-      config.HEALTH_TIMEOUT,
-      Date.now() - start,
-    );
-  } catch (e) {
-    console.log("Failed to update Redis with lastRun");
-  }
 }

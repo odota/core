@@ -4,9 +4,9 @@ import { convert32to64, convert64to32 } from "./util/utility.ts";
 import { redisCount } from "./store/redis.ts";
 import { SteamAPIUrls, getSteamAPIDataWithRetry } from "./util/http.ts";
 import { getRandomRetrieverUrl } from "./util/registry.ts";
-import { runReliableQueueBatch } from "./store/queue.ts";
+import { runReliableQueue } from "./store/queue.ts";
 
-await runReliableQueueBatch<ProfileJob>("profileQueue", 1, 100, profile);
+await runReliableQueue<ProfileJob>("profileQueue", 1, profile, undefined, 100);
 
 async function profile(batch: ProfileJob[]) {
   const steamids = batch.map((j) => convert32to64(String(j.account_id)));

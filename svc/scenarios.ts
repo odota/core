@@ -13,7 +13,7 @@ import { redisCount } from "./store/redis.ts";
 await runReliableQueue("scenariosQueue", 1, processScenarios);
 
 // Processors generally get back job objects but this one uses a string
-async function processScenarios(job: ScenariosJob) {
+async function processScenarios([job]: ScenariosJob[]) {
   const matchID = job.match_id;
   console.log("[SCENARIOS] match: %s", matchID);
   // NOTE: Using buildMatch is unnecessarily expensive here since it also looks up player names etc.

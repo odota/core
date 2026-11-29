@@ -25,7 +25,7 @@ await runReliableQueue(
   },
 );
 
-async function parseProcessor(job: ParseJob, metadata: JobMetadata) {
+async function parseProcessor([job]: ParseJob[], [metadata]: JobMetadata[]) {
   const start = Date.now();
   let apiTime = 0;
   let gcTime = 0;
