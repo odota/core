@@ -362,6 +362,16 @@ CREATE TABLE IF NOT EXISTS hero_ranking (
 );
 CREATE INDEX IF NOT EXISTS hero_ranking_hero_id_score_idx ON hero_ranking(hero_id, score);
 
+CREATE TABLE IF NOT EXISTS hero_ranking_v2 (
+  PRIMARY KEY (account_id, hero_id),
+  account_id bigint,
+  last_played timestamp with time zone,
+  hero_id int,
+  score real,
+  rd real
+);
+CREATE INDEX IF NOT EXISTS hero_ranking_v2_hero_id_score_idx ON hero_ranking_v2(hero_id, score);
+
 CREATE TABLE IF NOT EXISTS queue (
   PRIMARY KEY (id),
   id bigserial,
@@ -471,7 +481,9 @@ CREATE TABLE IF NOT EXISTS player_computed_mmr(
   account_id bigint,
   computed_mmr real,
   delta real,
-  match_id bigint
+  match_id bigint,
+  rd real,
+  last_rated_at timestamp with time zone
 );
 CREATE INDEX IF NOT EXISTS player_computed_mmr_computed_mmr_idx ON player_computed_mmr(computed_mmr);
 
@@ -480,7 +492,9 @@ CREATE TABLE IF NOT EXISTS player_computed_mmr_turbo(
   account_id bigint,
   computed_mmr real,
   delta real,
-  match_id bigint
+  match_id bigint,
+  rd real,
+  last_rated_at timestamp with time zone
 );
 CREATE INDEX IF NOT EXISTS player_computed_mmr_turbo_computed_mmr_idx ON player_computed_mmr_turbo(computed_mmr);
 
@@ -489,7 +503,8 @@ CREATE TABLE IF NOT EXISTS rating_queue(
   match_seq_num bigint,
   match_id bigint,
   radiant_win boolean,
-  game_mode int
+  game_mode int,
+  players jsonb
 );
 
 CREATE TABLE IF NOT EXISTS insert_queue(

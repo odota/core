@@ -1,6 +1,6 @@
 import type pg from "pg";
 import config from "../config.ts";
-import db, { upsert, upsertPlayer, withTransaction } from "./store/db.ts";
+import { upsert, upsertPlayer, withTransaction } from "./store/db.ts";
 import { runReliableQueue } from "./store/queue.ts";
 import redis, { redisCount } from "./store/redis.ts";
 import { isSignificant } from "./util/compute.ts";
@@ -13,7 +13,6 @@ runReliableQueue<CountsJob>("counts", 2, async ([job]) => {
     console.time(match.match_id.toString());
     const { avg, num, isProTier } = job;
     await withTransaction(async (trx) => {
-      await updateHeroRankings(trx);
       await upsertMatchSample(trx);
       await updateLastPlayed(trx);
       await updateRecords();
@@ -24,48 +23,6 @@ runReliableQueue<CountsJob>("counts", 2, async ([job]) => {
     console.timeEnd(match.match_id.toString());
 
     return true;
-
-    async function updateHeroRankings(trx: pg.PoolClient) {
-      if (!isSignificant(match)) {
-        return;
-      }
-      const matchScore =
-        avg && !Number.isNaN(Number(avg)) ? avg * 100 : undefined;
-      if (!matchScore) {
-        return;
-      }
-      await Promise.all(
-        match.players.map(async (player) => {
-          if (
-            !player.account_id ||
-            player.account_id === getAnonymousAccountId() ||
-            !player.hero_id
-          ) {
-            return;
-          }
-          const radiant_win = match.radiant_win;
-          // Treat the result as an Elo rating change where the opponent is the average rank tier of the match * 100
-          const win = Number(isRadiant(player) === radiant_win);
-          const kFactor = 100;
-          const { rows: data1 } = await db.query(
-            "SELECT score FROM hero_ranking WHERE account_id = $1 AND hero_id = $2",
-            [player.account_id, player.hero_id],
-          );
-          const currRating1 = Number(
-            (data1 && data1[0] && data1[0].score) || 4000,
-          );
-          const r1 = 10 ** (currRating1 / 1000);
-          const r2 = 10 ** (matchScore / 1000);
-          const e1 = r1 / (r1 + r2);
-          const ratingDiff1 = kFactor * (win - e1);
-          const newScore = currRating1 + ratingDiff1;
-          return trx.query(
-            "INSERT INTO hero_ranking VALUES($1, $2, $3) ON CONFLICT(account_id, hero_id) DO UPDATE SET score = $4",
-            [player.account_id, player.hero_id, newScore, newScore],
-          );
-        }),
-      );
-    }
 
     async function upsertMatchSample(trx: pg.PoolClient) {
       if (match.match_id % 100 < Number(config.PUBLIC_SAMPLE_PERCENT)) {

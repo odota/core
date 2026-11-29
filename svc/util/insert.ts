@@ -412,13 +412,21 @@ export async function insertMatch(
         (isTurbo(match) &&
           match.match_id % 100 < Number(config.RATING_PERCENT_TURBO)))
     ) {
+      // Only populate hero info for ranked matches (used for hero_ranking updates)
+      const players = isRanked(match)
+        ? match.players.map((p) => ({
+            player_slot: p.player_slot,
+            hero_id: p.hero_id,
+          }))
+        : null;
       await trx.query(
-        "INSERT INTO rating_queue(match_seq_num, match_id, radiant_win, game_mode) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        "INSERT INTO rating_queue(match_seq_num, match_id, radiant_win, game_mode, players) VALUES($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         [
           match.match_seq_num,
           match.match_id,
           match.radiant_win,
           match.game_mode,
+          players ? JSON.stringify(players) : null,
         ],
       );
       doGcData = true;
