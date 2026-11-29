@@ -62,7 +62,7 @@ async function parseProcessor([job]: ParseJob[], [metadata]: JobMetadata[]) {
     // Since currently gcdata and parse data have no knowledge of anonymity, we pass it from API data
     let { data: apiMatch, error: apiError } = await apiFetcher.getOrFetchData(
       matchId,
-      { seqNumBackfill: false },
+      null,
     );
     if (apiError) {
       redisCount("request_api_fail");

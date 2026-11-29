@@ -4,12 +4,7 @@ import { getMatchBlob } from "./getMatchBlob.ts";
 import { upsertPlayerCaches } from "./insert.ts";
 import { getPGroup } from "./pgroup.ts";
 
-const { apiFetcher } = allFetchers;
-
-export async function reconcileMatch(
-  rows: HistoryType[],
-  attemptRepair = false,
-) {
+export async function reconcileMatch(rows: HistoryType[]) {
   // validate that all rows have the same match ID
   const set = new Set(rows.map((r) => r.match_id));
   if (set.size > 1) {
@@ -20,12 +15,7 @@ export async function reconcileMatch(
     throw new Error("no rows in input to reconcileMatch");
   }
   // optional: Verify each player/match combination doesn't exist in player_caches (or we have parsed data to update)
-  let [match] = await getMatchBlob(first.match_id, allFetchers);
-  if (!match && attemptRepair) {
-    console.log("[RECONCILE] attempting repair for %s", first.match_id);
-    await apiFetcher.getOrFetchData(first.match_id, { seqNumBackfill: true });
-    [match] = await getMatchBlob(first.match_id, allFetchers);
-  }
+  const [match] = await getMatchBlob(first.match_id, allFetchers);
   if (!match) {
     console.log("[RECONCILE] no API data for %s", first.match_id);
     return;

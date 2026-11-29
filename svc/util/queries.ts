@@ -40,7 +40,7 @@ export async function getHeroRankings(heroId: string) {
   const result = await db.query(
     `
   SELECT players.account_id, score, personaname, name, avatar, last_login, rating as rank_tier
-  from hero_ranking
+  from hero_ranking_v2
   join players using(account_id)
   left join player_names using(account_id)
   left join notable_players using(account_id)
@@ -195,13 +195,20 @@ export async function getPlayerHeroRankings(accountId: string): Promise<any[]> {
   const result = await db.query(
     `
   SELECT
-  hero_id,
-  playerscore.score,
-  count(1) filter (where hr.score <= playerscore.score)::float/count(1) as percent_rank
-  FROM (select * from hero_ranking TABLESAMPLE SYSTEM(1) REPEATABLE(1)) hr
-  JOIN (select hero_id, score from hero_ranking hr2 WHERE account_id = $1) playerscore using (hero_id)
-  GROUP BY hero_id, playerscore.score
-  ORDER BY percent_rank desc
+    hr.hero_id,
+    hr.score,
+    COALESCE(d.cumulative_sum::float / NULLIF(d.total, 0), 0) AS percent_rank
+  FROM hero_ranking_v2 hr
+  LEFT JOIN LATERAL (
+    SELECT cumulative_sum, total
+    FROM hero_ranking_distribution
+    WHERE hero_id = hr.hero_id
+      AND bin <= (floor(hr.score / 10) * 10)::int
+    ORDER BY bin DESC
+    LIMIT 1
+  ) d ON TRUE
+  WHERE hr.account_id = $1
+  ORDER BY percent_rank DESC
   `,
     [accountId],
   );

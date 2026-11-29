@@ -87,6 +87,8 @@ export async function buildStatus(isAdmin: boolean) {
         player_discover_last_day: async () =>
           getRedisCountDay("player_discover"),
         fullhistory_last_day: async () => getRedisCountDay("fullhistory"),
+        fullhistory_missing_api_last_day: async () =>
+          getRedisCountDay("fullhistory_missing_api"),
         pmh_fullhistory_last_day: async () =>
           getRedisCountDay("pmh_fullhistory"),
         pmh_gcdata_last_day: async () => getRedisCountDay("pmh_gcdata"),
@@ -123,14 +125,9 @@ export async function buildStatus(isAdmin: boolean) {
         steam_403_last_day: async () => getRedisCountDay("steam_403"),
         steam_api_backfill_last_day: async () =>
           getRedisCountDay("steam_api_backfill"),
+        external_last_day: async () => getRedisCountDay("external"),
         // steam_api_notfound_last_day: async () => countDay('steam_api_notfound'),
         // steam_gc_backfill_last_day: async () => countDay('steam_gc_backfill'),
-        backfill_success_last_day: async () =>
-          getRedisCountDay("backfill_success"),
-        backfill_fail_last_day: async () => getRedisCountDay("backfill_fail"),
-        backfill_skip_last_day: async () => getRedisCountDay("backfill_skip"),
-        backfill_page_back_last_day: async () =>
-          getRedisCountDay("backfill_page_back"),
 
         api_hits_last_day: async () => getRedisCountDay("api_hits"),
         api_hits_ui_last_day: async () => getRedisCountDay("api_hits_ui"),

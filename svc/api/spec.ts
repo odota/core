@@ -95,6 +95,8 @@ import { PRIORITY } from "../util/priority.ts";
 import { matchupToString } from "../util/matchups.ts";
 import { apiFetcher } from "../fetcher/allFetchers.ts";
 
+const admins = config.ADMIN_ACCOUNT_IDS.split(",").map((e) => Number(e));
+
 const conn = new Pool({
   connectionString: config.READONLY_POSTGRES_URL,
   application_name: `odota-${config.APP_NAME || "unknown"}-explorer`,
@@ -806,11 +808,15 @@ You can use the API without a key, but registering for a key allows increased ra
         },
         route: () => "/players/:account_id/refresh",
         func: async (req, res, next) => {
+          const isAdmin = Boolean(
+            req.user && admins.includes(Number(req.user.account_id)),
+          );
           await addReliableJob(
             {
               name: "fhQueue",
               data: {
                 account_id: Number(req.params.account_id),
+                full_backfill: isAdmin,
               },
             },
             {},

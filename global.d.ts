@@ -275,6 +275,7 @@ type PlayerRating = {
 
 type FullHistoryJob = {
   account_id: number;
+  full_backfill?: boolean;
   // These fields don't exist on the job but we add them during processing
   fh_unavailable?: boolean;
 };
@@ -433,6 +434,8 @@ type MetricName =
   | "steam_proxy_call"
   | "steam_429"
   | "steam_403"
+  | "external"
+  | "fullhistory_missing_api"
   | "web_crash"
   | "500_error"
   | "api_hits_ui"
@@ -516,11 +519,6 @@ type Metric = {
   metric: number;
   limit: number;
   timestamp?: number;
-};
-
-type ApiExtraData = {
-  seqNumBackfill?: boolean;
-  seqNumSeed?: number;
 };
 
 type GcExtraData = {

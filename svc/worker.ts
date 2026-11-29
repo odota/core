@@ -10,13 +10,11 @@ import db, { upsert, withTransaction } from "./store/db.ts";
 import redis from "./store/redis.ts";
 import stripe from "./store/stripe.ts";
 import { addReliableJob, runInLoop } from "./store/queue.ts";
-import { apiFetcher } from "./fetcher/allFetchers.ts";
 import {
   getSteamAPIData,
   getSteamAPIDataWithRetry,
   SteamAPIUrls,
 } from "./util/http.ts";
-import { reconcileMatch } from "./util/reconcileUtil.ts";
 import { getMonthRange } from "./util/time.ts";
 import { epochWeek, parseJSONWithBigInts, randomInt } from "./util/utility.ts";
 
@@ -50,6 +48,7 @@ async function autoFh() {
         name: "fhQueue",
         data: {
           account_id: row.account_id,
+          full_backfill: Math.random() < 0.01,
         },
       },
       {},
@@ -193,10 +192,13 @@ async function cosmetics() {
   }
 }
 
-// Refreshes the rank_tier_distribution materialized view periodically
+// Refreshes distribution materialized views periodically
 async function distributions() {
   await db.query(
     "REFRESH MATERIALIZED VIEW CONCURRENTLY rank_tier_distribution",
+  );
+  await db.query(
+    "REFRESH MATERIALIZED VIEW CONCURRENTLY hero_ranking_distribution",
   );
 }
 
@@ -430,11 +432,11 @@ async function cleanup() {
     "DELETE FROM scenarios WHERE epoch_week IS NULL OR epoch_week <= $1",
     [currentWeek - Number(config.MAXIMUM_AGE_SCENARIOS_ROWS)],
   );
-  let result = await db.query(
-    "DELETE from public_matches where start_time < extract(epoch from now() - interval '12 month')::int",
-  );
-  console.log(result.command, result.rowCount);
-  result = await db.query(
+  // let result = await db.query(
+  //   "DELETE from public_matches where start_time < extract(epoch from now() - interval '12 month')::int",
+  // );
+  // console.log(result.command, result.rowCount);
+  const result = await db.query(
     "DELETE from insert_queue where match_seq_num < (select max(match_seq_num) - 100000 from insert_queue) AND processed = TRUE",
   );
   console.log(result.command, result.rowCount);
@@ -652,25 +654,6 @@ async function monitor() {
   await redis.expire("health:v2", 900);
 }
 
-// Get a match ID with a high number of retries from player_match_history
-// It probably doesn't have apidata, so backfill it with seqnum data
-async function repair() {
-  const { rows } = await db.query(
-    "select match_id, retries from player_match_history WHERE retries >= 5 ORDER BY retries DESC NULLS LAST LIMIT 1",
-  );
-  const row = rows[0];
-  if (row) {
-    await apiFetcher.getOrFetchData(row.match_id, { seqNumBackfill: true });
-    // Reconcile the match now that it's fixed
-    let { rows: allRows } = await db.query(
-      "select * from player_match_history where match_id = $1",
-      [row.match_id],
-    );
-    console.log(allRows);
-    await reconcileMatch(allRows, true);
-  }
-}
-
 // Randomly guess match IDs and try to parse them to get gcdata and reconcile
 async function autoReconcile() {
   // We don't have a full listing of valid match IDs
@@ -709,7 +692,6 @@ const tasks: [() => Promise<void>, number][] = [
   [cleanup, 1 * 60 * 60 * 1000],
   [doSyncSubs, 60 * 1000],
   [monitor, 10000],
-  // [repair, 1000],
   // [autoReconcile, 10000],
 ];
 

@@ -354,14 +354,6 @@ CREATE TABLE IF NOT EXISTS team_rating (
 );
 CREATE INDEX IF NOT EXISTS team_rating_rating_idx ON team_rating(rating);
 
-CREATE TABLE IF NOT EXISTS hero_ranking (
-  PRIMARY KEY (account_id, hero_id),
-  account_id bigint,
-  hero_id int,
-  score double precision
-);
-CREATE INDEX IF NOT EXISTS hero_ranking_hero_id_score_idx ON hero_ranking(hero_id, score);
-
 CREATE TABLE IF NOT EXISTS hero_ranking_v2 (
   PRIMARY KEY (account_id, hero_id),
   account_id bigint,
@@ -371,6 +363,20 @@ CREATE TABLE IF NOT EXISTS hero_ranking_v2 (
   rd real
 );
 CREATE INDEX IF NOT EXISTS hero_ranking_v2_hero_id_score_idx ON hero_ranking_v2(hero_id, score);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS hero_ranking_distribution AS
+SELECT
+  hero_id,
+  (floor(score / 10) * 10)::int AS bin,
+  SUM(count(*)) OVER (
+    PARTITION BY hero_id
+    ORDER BY (floor(score / 10) * 10)::int
+  )::bigint AS cumulative_sum,
+  SUM(count(*)) OVER (PARTITION BY hero_id)::bigint AS total
+FROM hero_ranking_v2
+WHERE score IS NOT NULL
+GROUP BY hero_id, (floor(score / 10) * 10)::int;
+CREATE UNIQUE INDEX IF NOT EXISTS hero_ranking_distribution_hero_bin_idx ON hero_ranking_distribution(hero_id, bin);
 
 CREATE TABLE IF NOT EXISTS queue (
   PRIMARY KEY (id),
