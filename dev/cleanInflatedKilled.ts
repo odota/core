@@ -186,46 +186,36 @@ export async function cleanFromCsv(csvSource: string, apply: boolean) {
     const batchBlobs = counts.reduce((sum, c) => sum + c, 0);
     totalBlobs += batchBlobs;
 
-    // Collect all (account_id, match_id) rows for this batch of matches,
-    // sorted by (account_id, match_id) to match player_caches ORDER BY
-    const batchRows: AffectedRow[] = [];
-    for (const matchId of batchMatchIds) {
-      for (const accountId of accountsByMatch.get(matchId) ?? []) {
-        batchRows.push({ accountId, matchId });
-      }
-    }
-    batchRows.sort((a, b) => a.accountId - b.accountId || a.matchId - b.matchId);
-
     const lastMatch = batchMatchIds[batchMatchIds.length - 1];
     if (apply) {
-      const tuples = batchRows
-        .map((r) => `(${r.accountId}, ${r.matchId})`)
-        .join(",");
-      console.log(
-        "[CLEAN] running ALTER TABLE player_caches UPDATE (%s rows across %s matches, batch %s/%s, up to match %s)",
-        batchRows.length,
-        batchMatchIds.length,
-        batchIdx + 1,
-        totalBatches,
-        lastMatch,
-      );
-      await withRetry(`clickhouse ALTER batch ${batchIdx + 1}`, () =>
-        clickhouse.exec(
-          `ALTER TABLE player_caches UPDATE ${setClause} WHERE (account_id, match_id) IN (${tuples})`,
-        ),
-      );
       await redis.set(CHECKPOINT_KEY, String(lastMatch));
     }
 
     console.log(
-      "[CLEAN] batch %s/%s: %s matches (%s rows), %s blobs %s (last match %s)",
+      "[CLEAN] batch %s/%s: %s matches, %s blobs %s (last match %s)",
       batchIdx + 1,
       totalBatches,
       batchMatchIds.length,
-      batchRows.length,
       batchBlobs,
       apply ? "cleaned" : "to clean",
       lastMatch,
+    );
+  }
+
+  // player_caches is a CoalescingMergeTree, which keeps the last non-null value
+  // of each column, so inserting nulls wouldn't clear anything. Run a single
+  // ALTER TABLE UPDATE mutation at the end once all blobs have been cleaned.
+  if (apply && rows.length) {
+    const whereClause = `match_id >= ${MIN_MATCH_ID} AND match_id <= ${MAX_MATCH_ID} AND neutral_kills > last_hits`;
+    console.log(
+      "[CLEAN] running ALTER TABLE player_caches UPDATE %s WHERE %s",
+      setClause,
+      whereClause,
+    );
+    await withRetry("clickhouse ALTER TABLE player_caches", () =>
+      clickhouse.exec(
+        `ALTER TABLE player_caches UPDATE ${setClause} WHERE ${whereClause}`,
+      ),
     );
   }
 
