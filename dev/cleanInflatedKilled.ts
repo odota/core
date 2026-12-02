@@ -24,6 +24,8 @@ import { blobArchive, matchArchive } from "../svc/store/archive.ts";
 const KILLED_COLUMNS = ["neutral_kills", "tower_kills", "courier_kills"];
 const DEFAULT_CSV_URL =
   "https://github.com/user-attachments/files/35643940/cleanup.csv";
+const MIN_MATCH_ID = 3777000000;
+const MAX_MATCH_ID = 3780500000;
 const BATCH_SIZE = 100;
 const MAX_RETRIES = 5;
 const CHECKPOINT_KEY = "clean_inflated_killed:last_match_id";
@@ -83,7 +85,12 @@ async function readCsv(csvSource: string): Promise<AffectedRow[]> {
     const [rawAcc, rawMatch] = line.replace(/"/g, "").split(",");
     const accountId = Number(rawAcc);
     const matchId = Number(rawMatch);
-    if (Number.isSafeInteger(accountId) && Number.isSafeInteger(matchId)) {
+    if (
+      Number.isSafeInteger(accountId) &&
+      Number.isSafeInteger(matchId) &&
+      matchId >= MIN_MATCH_ID &&
+      matchId <= MAX_MATCH_ID
+    ) {
       rows.push({ accountId, matchId });
     }
   }
