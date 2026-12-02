@@ -13,9 +13,9 @@ import { blobArchive, matchArchive } from "../svc/store/archive.ts";
 // are gone, so the real counts can't be recovered: this drops killed from the
 // stored match and nulls the player_caches columns computed from it.
 //
-// Reads an offline CSV of "account_id","match_id" rows, processes in batches,
-// and saves the last processed "account_id:match_id" in Redis so interrupted
-// runs resume cleanly.
+// Reads an offline CSV of "account_id","match_id" rows, groups by match_id in
+// ascending order, processes in batches, and saves the last processed match_id
+// in Redis so interrupted runs resume cleanly.
 //
 // Dry run unless --apply is passed:
 // node dev/cleanInflatedKilled.ts [cleanup.csv|url] --apply
@@ -24,13 +24,36 @@ import { blobArchive, matchArchive } from "../svc/store/archive.ts";
 const KILLED_COLUMNS = ["neutral_kills", "tower_kills", "courier_kills"];
 const DEFAULT_CSV_URL =
   "https://github.com/user-attachments/files/35643940/cleanup.csv";
-const BATCH_SIZE = 200;
-const CHECKPOINT_KEY = "clean_inflated_killed:last";
+const BATCH_SIZE = 100;
+const MAX_RETRIES = 5;
+const CHECKPOINT_KEY = "clean_inflated_killed:last_match_id";
 
 export type AffectedRow = {
   accountId: number;
   matchId: number;
 };
+
+async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+    try {
+      return await fn();
+    } catch (e) {
+      const delayMs = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+      console.error(
+        "[CLEAN] %s failed (attempt %s/%s):",
+        label,
+        attempt,
+        MAX_RETRIES,
+        e,
+      );
+      if (attempt === MAX_RETRIES) {
+        throw e;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw new Error(`unreachable: ${label}`);
+}
 
 async function readCsv(csvSource: string): Promise<AffectedRow[]> {
   let input: NodeJS.ReadableStream;
@@ -67,35 +90,19 @@ async function readCsv(csvSource: string): Promise<AffectedRow[]> {
   return rows;
 }
 
-async function loadCheckpoint(): Promise<AffectedRow | null> {
+async function loadCheckpoint(): Promise<number> {
   const raw = await redis.get(CHECKPOINT_KEY);
-  if (!raw) {
-    return null;
-  }
-  const [rawAcc, rawMatch] = raw.split(":");
-  const accountId = Number(rawAcc);
-  const matchId = Number(rawMatch);
-  if (!Number.isSafeInteger(accountId) || !Number.isSafeInteger(matchId)) {
-    return null;
-  }
-  return { accountId, matchId };
-}
-
-function isAfter(row: AffectedRow, checkpoint: AffectedRow | null): boolean {
-  if (!checkpoint) {
-    return true;
-  }
-  return (
-    row.accountId > checkpoint.accountId ||
-    (row.accountId === checkpoint.accountId && row.matchId > checkpoint.matchId)
-  );
+  const id = raw ? Number(raw) : -1;
+  return Number.isSafeInteger(id) ? id : -1;
 }
 
 async function readBlob(
   archive: typeof blobArchive,
   key: string,
 ): Promise<any | null> {
-  const buf = await archive.archiveGet(key);
+  const buf = await withRetry(`archiveGet(${key})`, () =>
+    archive.archiveGet(key),
+  );
   return buf ? JSON.parse(buf.toString()) : null;
 }
 
@@ -120,7 +127,8 @@ export async function cleanMatch(matchId: number, apply: boolean) {
   }
   for (const { archive, key, blob } of blobs) {
     blob.players.forEach((p: any) => delete p.killed);
-    await archive.archivePut(key, Buffer.from(JSON.stringify(blob)));
+    const payload = Buffer.from(JSON.stringify(blob));
+    await withRetry(`archivePut(${key})`, () => archive.archivePut(key, payload));
     console.log("[CLEAN] updated blob %s (match %s)", key, matchId);
   }
   if (config.ENABLE_MATCH_CACHE) {
@@ -129,90 +137,102 @@ export async function cleanMatch(matchId: number, apply: boolean) {
   return blobs.length;
 }
 
-export async function cleanFromCsv(csvPath: string, apply: boolean) {
-  const rows = await readCsv(csvPath);
-  // Sort by (accountId, matchId) to match player_caches ORDER BY (account_id, match_id)
-  rows.sort((a, b) => a.accountId - b.accountId || a.matchId - b.matchId);
+export async function cleanFromCsv(csvSource: string, apply: boolean) {
+  const rows = await readCsv(csvSource);
+  const accountsByMatch = new Map<number, number[]>();
+  for (const r of rows) {
+    let list = accountsByMatch.get(r.matchId);
+    if (!list) {
+      list = [];
+      accountsByMatch.set(r.matchId, list);
+    }
+    list.push(r.accountId);
+  }
 
-  const checkpoint = await loadCheckpoint();
-  const pendingRows = rows.filter((r) => isAfter(r, checkpoint));
-  const skippedRows = rows.length - pendingRows.length;
+  const allMatchIds = Array.from(accountsByMatch.keys()).sort((a, b) => a - b);
+  const lastMatchId = await loadCheckpoint();
+  const pendingMatchIds = allMatchIds.filter((id) => id > lastMatchId);
+  const skippedMatches = allMatchIds.length - pendingMatchIds.length;
 
   console.log(
-    "[CLEAN] loaded %s rows (%s already done%s, %s remaining)",
+    "[CLEAN] loaded %s rows across %s unique matches (%s already done%s, %s remaining)",
     rows.length,
-    skippedRows,
-    checkpoint ? ` up to ${checkpoint.accountId}:${checkpoint.matchId}` : "",
-    pendingRows.length,
+    allMatchIds.length,
+    skippedMatches,
+    lastMatchId > 0 ? ` up to ${lastMatchId}` : "",
+    pendingMatchIds.length,
   );
 
   const setClause = KILLED_COLUMNS.map((c) => `${c} = NULL`).join(", ");
-  const cleanedMatchIds = new Set<number>();
-  const totalBatches = Math.ceil(pendingRows.length / BATCH_SIZE);
+  const totalBatches = Math.ceil(pendingMatchIds.length / BATCH_SIZE);
   let totalBlobs = 0;
 
   for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
-    const batch = pendingRows.slice(
+    const batchMatchIds = pendingMatchIds.slice(
       batchIdx * BATCH_SIZE,
       (batchIdx + 1) * BATCH_SIZE,
     );
-    const batchMatchIds = Array.from(
-      new Set(
-        batch
-          .map((r) => r.matchId)
-          .filter((id) => !cleanedMatchIds.has(id)),
-      ),
-    );
 
-    let batchBlobs = 0;
-    for (const matchId of batchMatchIds) {
-      batchBlobs += await cleanMatch(matchId, apply);
-      cleanedMatchIds.add(matchId);
-    }
+    const counts = await Promise.all(
+      batchMatchIds.map((matchId) => cleanMatch(matchId, apply)),
+    );
+    const batchBlobs = counts.reduce((sum, c) => sum + c, 0);
     totalBlobs += batchBlobs;
 
-    // player_caches is a CoalescingMergeTree, which keeps the last non-null value
-    // of each column, so inserting nulls wouldn't clear anything. Batch ALTER TABLE
-    // UPDATE by (account_id, match_id) so ClickHouse uses the primary key index.
+    // Collect all (account_id, match_id) rows for this batch of matches,
+    // sorted by (account_id, match_id) to match player_caches ORDER BY
+    const batchRows: AffectedRow[] = [];
+    for (const matchId of batchMatchIds) {
+      for (const accountId of accountsByMatch.get(matchId) ?? []) {
+        batchRows.push({ accountId, matchId });
+      }
+    }
+    batchRows.sort((a, b) => a.accountId - b.accountId || a.matchId - b.matchId);
+
+    const lastMatch = batchMatchIds[batchMatchIds.length - 1];
     if (apply) {
-      const tuples = batch
+      const tuples = batchRows
         .map((r) => `(${r.accountId}, ${r.matchId})`)
         .join(",");
-      const last = batch[batch.length - 1];
       console.log(
-        "[CLEAN] running ALTER TABLE player_caches UPDATE (%s rows, batch %s/%s, up to %s:%s)",
-        batch.length,
+        "[CLEAN] running ALTER TABLE player_caches UPDATE (%s rows across %s matches, batch %s/%s, up to match %s)",
+        batchRows.length,
+        batchMatchIds.length,
         batchIdx + 1,
         totalBatches,
-        last.accountId,
-        last.matchId,
+        lastMatch,
       );
-      await clickhouse.exec(
-        `ALTER TABLE player_caches UPDATE ${setClause} WHERE (account_id, match_id) IN (${tuples})`,
+      await withRetry(`clickhouse ALTER batch ${batchIdx + 1}`, () =>
+        clickhouse.exec(
+          `ALTER TABLE player_caches UPDATE ${setClause} WHERE (account_id, match_id) IN (${tuples})`,
+        ),
       );
-      await redis.set(CHECKPOINT_KEY, `${last.accountId}:${last.matchId}`);
+      await redis.set(CHECKPOINT_KEY, String(lastMatch));
     }
 
     console.log(
-      "[CLEAN] batch %s/%s: %s rows, %s blobs %s",
+      "[CLEAN] batch %s/%s: %s matches (%s rows), %s blobs %s (last match %s)",
       batchIdx + 1,
       totalBatches,
-      batch.length,
+      batchMatchIds.length,
+      batchRows.length,
       batchBlobs,
       apply ? "cleaned" : "to clean",
+      lastMatch,
     );
   }
 
   console.log(
-    "[CLEAN] done: %s rows (%s skipped), %s blobs %s",
-    rows.length,
-    skippedRows,
+    "[CLEAN] done: %s matches (%s skipped), %s blobs %s",
+    allMatchIds.length,
+    skippedMatches,
     totalBlobs,
     apply ? "cleaned" : "to clean",
   );
   return {
+    matches: allMatchIds.length,
+    skippedMatches,
     rows: rows.length,
-    skippedRows,
     blobs: totalBlobs,
   };
 }
