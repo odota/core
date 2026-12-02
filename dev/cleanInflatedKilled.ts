@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import { Readable } from "node:stream";
+import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import config from "../config.ts";
 import clickhouse from "../svc/store/clickhouse.ts";
@@ -10,19 +13,82 @@ import { blobArchive, matchArchive } from "../svc/store/archive.ts";
 // are gone, so the real counts can't be recovered: this drops killed from the
 // stored match and nulls the player_caches columns computed from it.
 //
-// Neutral kills count toward last hits, so a player_caches row with more neutral
-// kills than last hits can't be right. Dry run unless --apply is passed:
-// node dev/cleanInflatedKilled.ts 3777000000 3780500000 --apply
+// Reads an offline CSV of "account_id","match_id" rows, processes in batches,
+// and saves the last processed "account_id:match_id" in Redis so interrupted
+// runs resume cleanly.
+//
+// Dry run unless --apply is passed:
+// node dev/cleanInflatedKilled.ts [cleanup.csv|url] --apply
 
 // player_caches columns that computeMatchData fills from killed
 const KILLED_COLUMNS = ["neutral_kills", "tower_kills", "courier_kills"];
+const DEFAULT_CSV_URL =
+  "https://github.com/user-attachments/files/35643940/cleanup.csv";
+const BATCH_SIZE = 500;
+const CHECKPOINT_KEY = "clean_inflated_killed:last";
 
-// player_caches is ordered by account_id, so filtering on match_id reads the
-// whole table and needs more than the default 10 seconds
-const SCAN_TIMEOUT_MS = 30 * 60 * 1000;
+export type AffectedRow = {
+  accountId: number;
+  matchId: number;
+};
 
-function affectedRows(from: number, to: number) {
-  return `match_id >= ${from} AND match_id <= ${to} AND neutral_kills > last_hits`;
+async function readCsv(csvSource: string): Promise<AffectedRow[]> {
+  let input: NodeJS.ReadableStream;
+  if (/^https?:\/\//.test(csvSource)) {
+    const resp = await fetch(csvSource);
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Failed to fetch CSV (${resp.status}): ${csvSource}`);
+    }
+    input = Readable.fromWeb(resp.body as any);
+  } else {
+    input = fs.createReadStream(csvSource, "utf8");
+  }
+  const rows: AffectedRow[] = [];
+  const rl = readline.createInterface({
+    input,
+    crlfDelay: Infinity,
+  });
+  for await (const rawLine of rl) {
+    const line = rawLine.trim();
+    if (
+      !line ||
+      line.startsWith('"account_id"') ||
+      line.startsWith("account_id")
+    ) {
+      continue;
+    }
+    const [rawAcc, rawMatch] = line.replace(/"/g, "").split(",");
+    const accountId = Number(rawAcc);
+    const matchId = Number(rawMatch);
+    if (Number.isSafeInteger(accountId) && Number.isSafeInteger(matchId)) {
+      rows.push({ accountId, matchId });
+    }
+  }
+  return rows;
+}
+
+async function loadCheckpoint(): Promise<AffectedRow | null> {
+  const raw = await redis.get(CHECKPOINT_KEY);
+  if (!raw) {
+    return null;
+  }
+  const [rawAcc, rawMatch] = raw.split(":");
+  const accountId = Number(rawAcc);
+  const matchId = Number(rawMatch);
+  if (!Number.isSafeInteger(accountId) || !Number.isSafeInteger(matchId)) {
+    return null;
+  }
+  return { accountId, matchId };
+}
+
+function isAfter(row: AffectedRow, checkpoint: AffectedRow | null): boolean {
+  if (!checkpoint) {
+    return true;
+  }
+  return (
+    row.accountId > checkpoint.accountId ||
+    (row.accountId === checkpoint.accountId && row.matchId > checkpoint.matchId)
+  );
 }
 
 async function readBlob(
@@ -59,49 +125,90 @@ export async function cleanMatch(matchId: number, apply: boolean) {
   return blobs.length;
 }
 
-export async function cleanRange(from: number, to: number, apply: boolean) {
-  const matches = await clickhouse.query<{ match_id: number; rows: number }>(
-    `SELECT match_id, count() AS rows FROM player_caches WHERE ${affectedRows(from, to)} GROUP BY match_id ORDER BY match_id`,
-    undefined,
-    undefined,
-    SCAN_TIMEOUT_MS,
+export async function cleanFromCsv(csvPath: string, apply: boolean) {
+  const rows = await readCsv(csvPath);
+  // Sort by (accountId, matchId) to match player_caches ORDER BY (account_id, match_id)
+  rows.sort((a, b) => a.accountId - b.accountId || a.matchId - b.matchId);
+
+  const checkpoint = await loadCheckpoint();
+  const pendingRows = rows.filter((r) => isAfter(r, checkpoint));
+  const skippedRows = rows.length - pendingRows.length;
+
+  console.log(
+    "[CLEAN] loaded %s rows (%s already done%s, %s remaining)",
+    rows.length,
+    skippedRows,
+    checkpoint ? ` up to ${checkpoint.accountId}:${checkpoint.matchId}` : "",
+    pendingRows.length,
   );
-  let rows = 0;
-  let blobs = 0;
-  for (const match of matches) {
-    rows += Number(match.rows);
-    blobs += await cleanMatch(Number(match.match_id), apply);
-  }
-  // The blobs go first: once player_caches is cleared, a second run wouldn't
-  // find these matches anymore.
-  // player_caches is a CoalescingMergeTree, which keeps the last non-null value
-  // of each column, so inserting nulls wouldn't clear anything. A mutation
-  // does, and it keeps running on the server after this returns
-  // (system.mutations shows its progress).
-  if (apply && rows) {
-    await clickhouse.exec(
-      `ALTER TABLE player_caches UPDATE ${KILLED_COLUMNS.map((c) => `${c} = NULL`).join(", ")} WHERE ${affectedRows(from, to)}`,
+
+  const setClause = KILLED_COLUMNS.map((c) => `${c} = NULL`).join(", ");
+  const cleanedMatchIds = new Set<number>();
+  const totalBatches = Math.ceil(pendingRows.length / BATCH_SIZE);
+  let totalBlobs = 0;
+
+  for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+    const batch = pendingRows.slice(
+      batchIdx * BATCH_SIZE,
+      (batchIdx + 1) * BATCH_SIZE,
+    );
+    const batchMatchIds = Array.from(
+      new Set(
+        batch
+          .map((r) => r.matchId)
+          .filter((id) => !cleanedMatchIds.has(id)),
+      ),
+    );
+
+    let batchBlobs = 0;
+    for (const matchId of batchMatchIds) {
+      batchBlobs += await cleanMatch(matchId, apply);
+      cleanedMatchIds.add(matchId);
+    }
+    totalBlobs += batchBlobs;
+
+    // player_caches is a CoalescingMergeTree, which keeps the last non-null value
+    // of each column, so inserting nulls wouldn't clear anything. Batch ALTER TABLE
+    // UPDATE by (account_id, match_id) so ClickHouse uses the primary key index.
+    if (apply) {
+      const tuples = batch
+        .map((r) => `(${r.accountId}, ${r.matchId})`)
+        .join(",");
+      await clickhouse.exec(
+        `ALTER TABLE player_caches UPDATE ${setClause} WHERE (account_id, match_id) IN (${tuples})`,
+      );
+      const last = batch[batch.length - 1];
+      await redis.set(CHECKPOINT_KEY, `${last.accountId}:${last.matchId}`);
+    }
+
+    console.log(
+      "[CLEAN] batch %s/%s: %s rows, %s blobs %s",
+      batchIdx + 1,
+      totalBatches,
+      batch.length,
+      batchBlobs,
+      apply ? "cleaned" : "to clean",
     );
   }
+
   console.log(
-    "%s matches with %s player_caches rows %s, %s blobs %s",
-    matches.length,
-    rows,
-    apply ? "being cleared" : "to clear",
-    blobs,
+    "[CLEAN] done: %s rows (%s skipped), %s blobs %s",
+    rows.length,
+    skippedRows,
+    totalBlobs,
     apply ? "cleaned" : "to clean",
   );
-  return { matches: matches.length, rows, blobs };
+  return {
+    rows: rows.length,
+    skippedRows,
+    blobs: totalBlobs,
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [from, to] = process.argv.slice(2, 4).map(Number);
-  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || !from) {
-    console.log(
-      "usage: node dev/cleanInflatedKilled.ts <from match_id> <to match_id> [--apply]",
-    );
-    process.exit(1);
-  }
-  await cleanRange(from, to, process.argv.includes("--apply"));
+  const args = process.argv.slice(2);
+  const csvSource = args.find((a) => !a.startsWith("--")) ?? DEFAULT_CSV_URL;
+  const apply = args.includes("--apply");
+  await cleanFromCsv(csvSource, apply);
   process.exit(0);
 }
