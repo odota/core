@@ -27,7 +27,7 @@ const DEFAULT_CSV_URL =
 const MIN_MATCH_ID = 3777000000;
 const MAX_MATCH_ID = 3780500000;
 const BATCH_SIZE = 100;
-const MAX_RETRIES = 5;
+const MAX_RETRIES = 100;
 const CHECKPOINT_KEY = "clean_inflated_killed:last_match_id";
 
 export type AffectedRow = {
