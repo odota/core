@@ -66,6 +66,10 @@ let arr = [
     group: "backend",
   },
   {
+    name: "apiadmin",
+    group: "backend",
+  },
+  {
     name: "mmr",
     group: "backend",
     env: {

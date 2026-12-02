@@ -24,7 +24,7 @@ import { blobArchive, matchArchive } from "../svc/store/archive.ts";
 const KILLED_COLUMNS = ["neutral_kills", "tower_kills", "courier_kills"];
 const DEFAULT_CSV_URL =
   "https://github.com/user-attachments/files/35643940/cleanup.csv";
-const BATCH_SIZE = 500;
+const BATCH_SIZE = 200;
 const CHECKPOINT_KEY = "clean_inflated_killed:last";
 
 export type AffectedRow = {
@@ -113,11 +113,15 @@ export async function cleanMatch(matchId: number, apply: boolean) {
     }
   }
   if (!apply) {
+    for (const { key } of blobs) {
+      console.log("[CLEAN] dry-run blob %s (match %s)", key, matchId);
+    }
     return blobs.length;
   }
   for (const { archive, key, blob } of blobs) {
     blob.players.forEach((p: any) => delete p.killed);
     await archive.archivePut(key, Buffer.from(JSON.stringify(blob)));
+    console.log("[CLEAN] updated blob %s (match %s)", key, matchId);
   }
   if (config.ENABLE_MATCH_CACHE) {
     await redis?.del(`match:${matchId}`);
@@ -174,10 +178,18 @@ export async function cleanFromCsv(csvPath: string, apply: boolean) {
       const tuples = batch
         .map((r) => `(${r.accountId}, ${r.matchId})`)
         .join(",");
+      const last = batch[batch.length - 1];
+      console.log(
+        "[CLEAN] running ALTER TABLE player_caches UPDATE (%s rows, batch %s/%s, up to %s:%s)",
+        batch.length,
+        batchIdx + 1,
+        totalBatches,
+        last.accountId,
+        last.matchId,
+      );
       await clickhouse.exec(
         `ALTER TABLE player_caches UPDATE ${setClause} WHERE (account_id, match_id) IN (${tuples})`,
       );
-      const last = batch[batch.length - 1];
       await redis.set(CHECKPOINT_KEY, `${last.accountId}:${last.matchId}`);
     }
 
