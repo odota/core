@@ -504,6 +504,11 @@ app.use(async (req, res, next) => {
     if (req.method === "POST" && /^\/api\/request\/[^/]+\/?$/.test(req.path)) {
       rateCost = 10;
     }
+    // Explorer queries can occupy one of the few explorer connections for up
+    // to 15 seconds, so count them as more than a cheap cached request
+    if (req.path === "/api/explorer" || req.path === "/api/explorer/") {
+      rateCost = 10;
+    }
     const command = redis.multi();
     command
       .hincrby("rate_limit", res.locals.usageIdentifier, rateCost)

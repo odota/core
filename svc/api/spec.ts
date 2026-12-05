@@ -1,5 +1,4 @@
 import constants, { heroes } from "dotaconstants";
-import { Pool } from "pg";
 import config from "../../config.ts";
 import { addReliableJob, getReliableJob } from "../store/queue.ts";
 import { buildMatch } from "../util/buildMatch.ts";
@@ -94,18 +93,19 @@ import TeamPlayersResponse from "./responses/TeamPlayersResponse.ts";
 import { PRIORITY } from "../util/priority.ts";
 import { matchupToString } from "../util/matchups.ts";
 import { apiFetcher } from "../fetcher/allFetchers.ts";
+import { ExplorerBusyError, runExplorerQuery } from "../util/explorer.ts";
 
 const admins = config.ADMIN_ACCOUNT_IDS.split(",").map((e) => Number(e));
 
-const conn = new Pool({
+// Each explorer query opens its own connection with these settings
+const explorerConfig = {
   connectionString: config.READONLY_POSTGRES_URL,
   application_name: `odota-${config.APP_NAME || "unknown"}-explorer`,
   statement_timeout: 15000,
   query_timeout: 15000,
   lock_timeout: 15000,
   connectionTimeoutMillis: 15000,
-  max: 2,
-});
+};
 
 const parameters = {
   ...heroParams,
@@ -1084,7 +1084,8 @@ You can use the API without a key, but registering for a key allows increased ra
       get: {
         operationId: generateOperationId("get", "/explorer"),
         summary: "GET /explorer",
-        description: "Submit arbitrary SQL queries to the database",
+        description:
+          "Submit arbitrary SQL queries to the database. This call counts as 10 calls for rate limit (but not billing) purposes.",
         tags: ["explorer"],
         parameters: [
           {
@@ -1116,15 +1117,32 @@ You can use the API without a key, but registering for a key allows increased ra
           if (typeof input !== "string") {
             return res.status(400).json({ error: "sql is not a string" });
           }
-          let result = null;
-          let err = null;
           try {
-            result = await conn.query(input);
-          } catch (e) {
-            err = e;
+            const result = await runExplorerQuery(
+              explorerConfig,
+              input,
+              Number(config.EXPLORER_MAX_CONCURRENT),
+            );
+            return res.json({ ...result, err: null });
+          } catch (e: any) {
+            if (e instanceof ExplorerBusyError) {
+              return res.status(503).json({ error: e.message });
+            }
+            // Messages for bad input and for errors reported by Postgres
+            // (syntax errors, permission denied, timeouts) help the person
+            // writing the query. Anything else (connection or socket errors) can
+            // contain connection details, so log it and return a generic error.
+            if (
+              typeof e?.severity === "string" ||
+              e?.message === "Query read timeout"
+            ) {
+              return res.status(400).json({ err: String(e), rows: [] });
+            }
+            console.error("[EXPLORER] %s", e);
+            return res
+              .status(500)
+              .json({ err: "explorer query failed", rows: [] });
           }
-          const final = { ...result, err: err && err.toString() };
-          return res.status(err ? 400 : 200).json(final);
         },
       },
     },

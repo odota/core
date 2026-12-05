@@ -56,6 +56,7 @@ const defaults = {
   BLOB_CACHE_SECONDS: "3600", // number of seconds to cache blobs
   ENABLE_RANDOM_MMR_UPDATE: "", // set to request MMR/rank tier updates after ranked matches
   MAXIMUM_AGE_SCENARIOS_ROWS: "4", // maximum allowed age of scenarios rows in weeks
+  EXPLORER_MAX_CONCURRENT: "2", // maximum /explorer queries running at once per process, further requests get a 503
   ENABLE_API_LIMIT: "", // if truthy, API calls after exceeding API_FREE_LIMIT are blocked
   API_FREE_LIMIT: "3000", // number of api requests per day before 429 is returned. If using an API key, calls over this are charged.
   API_BILLING_UNIT: "100", // how many calls is equivalent to a unit of calls e.g. 100 calls per $0.01.
