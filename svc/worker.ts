@@ -620,9 +620,9 @@ const tasks: [() => Promise<void>, number][] = [
   // [autoReconcile, 10000],
 ];
 
-tasks.forEach(([fn]) => {
-  health[fn.name] = async () => {
-    const run = await redis.get("lastRun:" + fn.name);
+[...tasks.map(([fn]) => fn.name), "apiAdmin"].forEach((name) => {
+  health[name] = async () => {
+    const run = await redis.get("lastRun:" + name);
     const limit = Number(config.HEALTH_TIMEOUT);
     const metric = run ? Math.floor(Number(run) / 1000) : limit;
     return {
