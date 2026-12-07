@@ -549,6 +549,8 @@ BEGIN
         GRANT SELECT ON notable_players TO readonly;
         GRANT SELECT ON public_matches TO readonly;
         GRANT SELECT ON team_rating TO readonly;
+        REVOKE ALL ON ALL TABLES IN SCHEMA pg_catalog FROM PUBLIC;
+        REVOKE ALL ON ALL TABLES IN SCHEMA information_schema FROM PUBLIC;
     END IF;
 END
 $$;

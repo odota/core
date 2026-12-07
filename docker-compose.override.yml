@@ -1,7 +1,7 @@
 # Extends the configuration for development (inits and mounting directory into core)
 services:
   postgresinit:
-    image: postgres
+    image: postgres:19
     depends_on:
       - postgres
     volumes:

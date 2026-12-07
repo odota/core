@@ -1,7 +1,7 @@
 import config from "../config.ts";
 import { parseEnv } from "node:util";
-import { shuffle } from "./util/utility.ts";
-import { runInLoop } from "./store/queue.ts";
+import { shuffle } from "../svc/util/utility.ts";
+import { runInLoop } from "../svc/store/queue.ts";
 
 const resp = await fetch(
   `https://compute.googleapis.com/compute/v1/projects/${config.GOOGLE_CLOUD_PROJECT_ID}/zones`,
@@ -50,6 +50,10 @@ await runInLoop(async function cycler() {
   );
   const lifetime = Number(RETRIEVER_MIN_UPTIME);
   const count = Number(CYCLER_COUNT);
+  if (!Number.isFinite(count) || count <= 0) {
+    await new Promise((resolve) => setTimeout(resolve, 10000));
+    return;
+  }
   // Start with a base number for gcdata/rater reqs and add additional retrievers based on parser capacity
   // Each retriever handles about 1 req/sec so divide by the avg number of seconds per parse
   // const count = Math.ceil((await getCapacity()) / 12) + 5;

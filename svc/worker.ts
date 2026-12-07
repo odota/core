@@ -454,7 +454,7 @@ WHERE database = 'yasp' AND active;
     );
     return {
       metric: Number(rows[0]?.size || 0),
-      limit: 2.8 * 10 ** 12,
+      limit: 3400000000000 * 0.9,
     };
   },
   diskUsage: async () => {
@@ -466,7 +466,7 @@ WHERE database = 'yasp' AND active;
   },
   seqNumDelay: async () => {
     const url = SteamAPIUrls.api_history({});
-    const body = await getSteamAPIData<MatchHistory>({ url });
+    const body = await getSteamAPIData<MatchHistory>({ url, proxy: true });
     const currSeqNum = body.result.matches[0]?.match_seq_num;
     const { rows } = await db.query(
       "select max(match_seq_num) from insert_queue;",

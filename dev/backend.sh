@@ -53,9 +53,10 @@ mount_unit google-disk-redis      /var/lib/redis
 
 # --- Containers ---
 container_unit postgres /var/lib/postgresql/data "" \
-  -e PGDATA=/var/lib/postgresql/data/pgdata \
+  -e PGDATA=/var/lib/postgresql/data/pgdata-19 \
+  -e POSTGRES_HOST_AUTH_METHOD=trust \
   -v /var/lib/postgresql/data:/var/lib/postgresql/data \
-  postgres:9.5
+  postgres:19
 
 container_unit clickhouse /var/lib/clickhouse "" \
   -e CLICKHOUSE_SKIP_USER_SETUP=1 \

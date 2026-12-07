@@ -16,27 +16,9 @@ const prod = process.env.NODE_ENV === "production";
 let arr = [
   // Services in non-backend groups are deployed separately
   {
-    // Proxy requests to Steam API
-    name: "proxy",
-    group: "proxy",
-  },
-  {
     name: "worker",
     group: "backend",
   },
-  // {
-  //   // Alternative way of getting matches if GetMatchHistoryBySequenceNum is broken
-  //   name: 'backupscanner',
-  //   group: 'disabled',
-  // },
-  // {
-  //   name: "backfill",
-  //   group: "backend",
-  //   env: {
-  //     BACKFILL_START: 6481993884, // match ID 7700000000
-  //     BACKFILL_END: 6581993884,
-  //   },
-  // },
   {
     name: "web",
     group: "backend",
@@ -116,10 +98,6 @@ let arr = [
   },
   {
     name: "rater",
-    group: "backend",
-  },
-  {
-    name: "cycler",
     group: "backend",
   },
 ];

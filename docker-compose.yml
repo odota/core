@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:9.5
+    image: postgres:19
     container_name: odota-postgres
     environment:
       POSTGRES_PASSWORD: postgres

@@ -27,9 +27,6 @@ function generatePercentiles(arr: string[]) {
   return result;
 }
 
-const isGce = (e: { key: string }) =>
-  e.key.startsWith("35.") || e.key.startsWith("34.");
-
 export async function buildStatus(isAdmin: boolean) {
   const [idReqs, ipReqs, idSuccess, ipSuccess] = await Promise.all([
     getRedisCountDayHash("retrieverSteamIDs"),
@@ -220,25 +217,7 @@ export async function buildStatus(isAdmin: boolean) {
         return {
           countReqs: ips.map((e) => e.reqs).reduce((a, b) => a + b, 0),
           countSuccess: ips.map((e) => e.success).reduce((a, b) => a + b, 0),
-          gceReqs: ips
-            .filter((e) => isGce(e))
-            .map((e) => e.reqs)
-            .reduce((a, b) => a + b, 0),
-          gceSuccess: ips
-            .filter((e) => isGce(e))
-            .map((e) => e.success)
-            .reduce((a, b) => a + b, 0),
-          nonGceReqs: ips
-            .filter((e) => !isGce(e))
-            .map((e) => e.reqs)
-            .reduce((a, b) => a + b, 0),
-          nonGceSuccess: ips
-            .filter((e) => !isGce(e))
-            .map((e) => e.success)
-            .reduce((a, b) => a + b, 0),
           numIps: ips.length,
-          gceIps: ips.filter((e) => isGce(e)).length,
-          nonGceIps: ips.filter((e) => !isGce(e)).length,
           numSteamIds: steamids.length,
           numRetrieverData,
         };
