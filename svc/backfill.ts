@@ -1,10 +1,10 @@
 // Fetches old matches from Steam API and writes to blob storage
-import { blobArchive } from "../svc/store/archive.ts";
-import { runInLoop } from "../svc/store/queue.ts";
-import redis from "../svc/store/redis.ts";
-import { SteamAPIUrls, getSteamAPIDataWithRetry } from "../svc/util/http.ts";
-import { transformMatch } from "../svc/util/compute.ts";
-import db from "../svc/store/db.ts";
+import { blobArchive } from "./store/archive.ts";
+import { runInLoop } from "./store/queue.ts";
+import redis from "./store/redis.ts";
+import { SteamAPIUrls, getSteamAPIDataWithRetry } from "./util/http.ts";
+import { transformMatch } from "./util/compute.ts";
+import db from "./store/db.ts";
 
 const stop = Number(process.env.BACKFILL_END);
 
