@@ -16,9 +16,24 @@ const prod = process.env.NODE_ENV === "production";
 let arr = [
   // Services in non-backend groups are deployed separately
   {
-    name: "worker",
+    name: "autoprofiler",
     group: "backend",
+    monitor: true,
   },
+  {
+    name: "autofullhistory",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "autommr",
+    group: "backend",
+    monitor: true,
+  },
+  // {
+  //   name: "autoreconcile",
+  //   group: "backend",
+  // },
   {
     name: "web",
     group: "backend",
@@ -50,6 +65,7 @@ let arr = [
   {
     name: "apiadmin",
     group: "backend",
+    monitor: true,
   },
   {
     name: "mmr",
@@ -89,8 +105,63 @@ let arr = [
     group: "backend",
   },
   {
+    name: "monitor",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "cosmetics",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "distributions",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "heroes",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "items",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "leagues",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "livegames",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "proplayers",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "teams",
+    group: "backend",
+    monitor: true,
+  },
+  {
     name: "scenarios",
     group: "backend",
+  },
+  {
+    name: "cleanup",
+    group: "backend",
+    monitor: true,
+  },
+  {
+    name: "syncSubs",
+    group: "backend",
+    monitor: true,
   },
   {
     name: "reconcile",

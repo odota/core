@@ -1,7 +1,6 @@
 // Runs background processes related to API keys and billing/usage
 import stripe from "./store/stripe.ts";
 import db from "./store/db.ts";
-import redis from "./store/redis.ts";
 import config from "../config.ts";
 import { runInLoop } from "./store/queue.ts";
 import { getMonthRange } from "./util/time.ts";
@@ -9,7 +8,6 @@ import type Stripe from "stripe";
 
 await runInLoop(
   async function apiAdmin() {
-    const start = Date.now();
     const options = {
       plan: config.STRIPE_API_PLAN,
       limit: 100,
@@ -79,11 +77,6 @@ await runInLoop(
       }
     }
     console.log(`updateStripeUsage processed ${num} records`);
-    await redis.setex(
-      "lastRun:apiAdmin",
-      config.HEALTH_TIMEOUT,
-      Date.now() - start,
-    );
   },
   60 * 60 * 1000,
 );

@@ -100,6 +100,11 @@ export async function runInLoop(func: () => Promise<void>, delay: number) {
     await func();
     const end = Date.now();
     console.log("%s: %dms", func.name, end - start);
+    await redis.setex(
+      "lastRun:" + config.APP_NAME,
+      config.HEALTH_TIMEOUT,
+      end - start,
+    );
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }
