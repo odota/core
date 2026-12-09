@@ -211,6 +211,11 @@ export async function buildStatus(isAdmin: boolean) {
       const sorted = Object.entries(result).sort((a, b) => b[1] - a[1]);
       return Object.fromEntries(sorted);
     },
+    parser_instance_types: async () => {
+      const result = await getRedisCountDayHash("parser_instance_types");
+      const sorted = Object.entries(result).sort((a, b) => b[1] - a[1]);
+      return Object.fromEntries(sorted);
+    },
     retrieverCounts: async () => {
       if (isAdmin) {
         const numRetrieverData = await redis.scard("retrieverDataSet");

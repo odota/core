@@ -4,6 +4,7 @@ import { insertMatch } from "../util/insert.ts";
 import { MatchFetcherBase } from "./MatchFetcherBase.ts";
 import config from "../../config.ts";
 import { getRandomParserUrl } from "../util/registry.ts";
+import { redisCountHash } from "../store/redis.ts";
 
 export class ParsedFetcher extends MatchFetcherBase<ParsedData> {
   savedDataMetricName: MetricName = "reparse";
@@ -67,6 +68,10 @@ export class ParsedFetcher extends MatchFetcherBase<ParsedData> {
         data: null,
         error: `No parse data in ${resp.status} response (probably expected error)`,
       };
+    }
+    const instanceType = resp.headers.get("x-instance-type");
+    if (instanceType) {
+      redisCountHash("parser_instance_types", instanceType);
     }
     const result: ParsedData = {
       ...parseData,
