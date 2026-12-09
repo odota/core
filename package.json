@@ -36,7 +36,7 @@
     "passport-steam-openid": "^1.1.12",
     "pg": "^8.16.3",
     "pg-query-stream": "^4.10.3",
-    "pm2": "^7.0.1",
+    "pm2": "^7.1.4",
     "protobufjs": "^7.5.4",
     "steam-user-odota": "^5.2.11",
     "stripe": "^12.18.0",
