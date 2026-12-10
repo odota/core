@@ -26,6 +26,7 @@ import {
   getStartOfMonth,
 } from "./util/time.ts";
 import { convert64to32 } from "./util/utility.ts";
+import { detectAiTraffic } from "./util/aiTraffic.ts";
 
 const admins = config.ADMIN_ACCOUNT_IDS.split(",").map((e) => Number(e));
 export const app = express();
@@ -124,6 +125,16 @@ const onResFinish = async (
   const normPath = req.route?.path;
   redisCountHash("api_paths", req.method + " " + normPath);
   redisCountHash("api_status", String(res.statusCode));
+  // Track traffic from self-identified AI crawlers/agents (based on User-Agent)
+  const aiTraffic = detectAiTraffic(req.headers["user-agent"]);
+  if (aiTraffic) {
+    redisCount("ai_traffic");
+    if (res.statusCode === 429) {
+      redisCount("ai_traffic_limited");
+    }
+    redisCountHash("ai_traffic_bots", aiTraffic.name);
+    redisCountHash("ai_traffic_categories", aiTraffic.category);
+  }
   if (req.user && req.user.account_id) {
     await redis.zadd(
       "visitors",

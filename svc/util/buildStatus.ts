@@ -129,6 +129,9 @@ export async function buildStatus(isAdmin: boolean) {
         api_hits_last_day: async () => getRedisCountDay("api_hits"),
         api_hits_ui_last_day: async () => getRedisCountDay("api_hits_ui"),
         slow_api_last_day: async () => getRedisCountDay("slow_api_hit"),
+        ai_traffic_last_day: async () => getRedisCountDay("ai_traffic"),
+        ai_traffic_limited_last_day: async () =>
+          getRedisCountDay("ai_traffic_limited"),
         build_match_last_day: async () => getRedisCountDay("build_match"),
         // match_0_last_day: async () => countDay('0_match_req' as MetricName),
         // match_1_last_day: async () => countDay('1_match_req' as MetricName),
@@ -205,6 +208,16 @@ export async function buildStatus(isAdmin: boolean) {
     load_times: async () => {
       const arr = await redis.lrange("load_times", 0, -1);
       return generatePercentiles(arr ?? []);
+    },
+    ai_traffic_bots: async () => {
+      const result = await getRedisCountDayHash("ai_traffic_bots");
+      const sorted = Object.entries(result).sort((a, b) => b[1] - a[1]);
+      return Object.fromEntries(sorted);
+    },
+    ai_traffic_categories: async () => {
+      const result = await getRedisCountDayHash("ai_traffic_categories");
+      const sorted = Object.entries(result).sort((a, b) => b[1] - a[1]);
+      return Object.fromEntries(sorted);
     },
     steam_api_paths: async () => {
       const result = await getRedisCountDayHash("steam_api_paths");

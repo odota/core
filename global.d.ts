@@ -482,6 +482,8 @@ type MetricName =
   | "archive_get_error"
   | "archive_put_error"
   | "slow_api_hit"
+  | "ai_traffic"
+  | "ai_traffic_limited"
   | "request_api_fail"
   | "pmh_fullhistory"
   | "pmh_gcdata"
