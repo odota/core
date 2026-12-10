@@ -23,6 +23,8 @@
 //   CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:26.10
 //   REDIS_IMAGE=redis:7
 //   CORE_IMAGE=odota/core:latest
+//   PARSER_IMAGE=odota/parser   # Java replay parser (parseServer container, port 5600)
+//   PARSER_CPUS=16              # CPU limit (docker --cpus) for the parseServer container
 
 import fs from "node:fs";
 import { loadEnvFile } from "node:process";
@@ -70,6 +72,11 @@ const CLICKHOUSE_IMAGE =
   process.env.CLICKHOUSE_IMAGE || "clickhouse/clickhouse-server:26.10";
 const REDIS_IMAGE = process.env.REDIS_IMAGE || "redis:7";
 const CORE_IMAGE = process.env.CORE_IMAGE || "odota/core:latest";
+const PARSER_IMAGE = process.env.PARSER_IMAGE || "odota/parser";
+const PARSER_CPUS = Number(process.env.PARSER_CPUS || "16");
+if (!Number.isFinite(PARSER_CPUS) || PARSER_CPUS <= 0) {
+  throw new Error("PARSER_CPUS must be a positive number");
+}
 
 const API_BASE = "https://api.hetzner.cloud/v1";
 const HEADERS = {
@@ -316,14 +323,18 @@ container_unit redis "" "" \\
   -v /var/lib/redis:/data \\
   ${REDIS_IMAGE} /usr/local/bin/redis-server
 
-container_unit backend "" "postgres.service redis.service clickhouse.service" \\
+container_unit parseServer "" "" \\
+  --cpus=${PARSER_CPUS} \\
+  ${PARSER_IMAGE}
+
+container_unit backend "" "postgres.service redis.service clickhouse.service parseServer.service" \\
   --env-file /etc/odota.env \\
   -e GROUP=backend -e FRONTEND_PORT=80 \\
   ${CORE_IMAGE} sh -c "npm start"
 
 systemctl daemon-reload
 systemctl enable --now "$CH_MOUNT_UNIT"
-systemctl enable --now postgres.service clickhouse.service redis.service backend.service
+systemctl enable --now postgres.service clickhouse.service redis.service parseServer.service backend.service
 `;
 
 const serverBody: Record<string, unknown> = {

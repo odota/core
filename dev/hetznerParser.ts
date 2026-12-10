@@ -5,9 +5,16 @@
 // Usage:
 //   HETZNER_TOKEN=... RETRIEVER_SECRET=... node dev/hetznerParser.ts
 //   node dev/hetznerParser.ts --check   # check stock without creating a server
+//   node dev/hetznerParser.ts --min-cores=8   # only consider server types with >= 8 vCPUs
+//
+// If no matching stock is available, the script waits and retries (default: every 15 minutes)
+// until a server is created. Stop it with Ctrl-C.
 //
 // Optional env vars:
 //   CHECK_ONLY=0                # set to 1 (or pass --check) to only print available stock
+//   MIN_CORES=0                 # only consider server types with at least this many vCPUs (or pass --min-cores=N)
+//                               # (applies on top of SERVER_TYPES, and to --check output)
+//   RETRY_INTERVAL_MIN=15       # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead)
 //   SERVER_TYPES=""             # comma-separated preference list, e.g. "cx53,cax41,cx43,cax31"
 //                               # (default: all non-deprecated cx/cax types sorted most powerful first, x86 preferred)
 //   LOCATIONS=""                # comma-separated location preference list, e.g. "fsn1,nbg1,hel1,ash,hil,sin"
@@ -77,6 +84,34 @@ const RETRIEVER_SECRET = process.env.RETRIEVER_SECRET || "";
 const PROXY_PORT = process.env.PROXY_PORT || "80";
 const ENABLE_PROXY = process.env.ENABLE_PROXY !== "0";
 
+// Value of --name=value or --name value, if present
+function getArg(name: string): string | undefined {
+  const idx = process.argv.findIndex(
+    (a) => a === `--${name}` || a.startsWith(`--${name}=`),
+  );
+  if (idx === -1) {
+    return undefined;
+  }
+  const arg = process.argv[idx];
+  return arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : process.argv[idx + 1];
+}
+
+const MIN_CORES = Number(getArg("min-cores") ?? process.env.MIN_CORES ?? "0");
+if (!Number.isInteger(MIN_CORES) || MIN_CORES < 0) {
+  throw new Error("MIN_CORES / --min-cores must be a non-negative integer");
+}
+const RETRY_INTERVAL_MIN = Number(process.env.RETRY_INTERVAL_MIN ?? "15");
+if (!Number.isFinite(RETRY_INTERVAL_MIN) || RETRY_INTERVAL_MIN < 0) {
+  throw new Error("RETRY_INTERVAL_MIN must be a non-negative number");
+}
+const RETRY_INTERVAL_MS = RETRY_INTERVAL_MIN * 60 * 1000;
+// Hetzner API error codes that mean "no capacity right now" (worth retrying later)
+const RETRYABLE_ERROR_CODES = [
+  "resource_unavailable",
+  "placement_error",
+  "rate_limit_exceeded",
+];
+
 const API_BASE = "https://api.hetzner.cloud/v1";
 const HEADERS = {
   Authorization: `Bearer ${HETZNER_TOKEN}`,
@@ -103,15 +138,34 @@ type ServerType = {
   locations: ServerTypeLocation[];
 };
 
+class HetznerApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function hetznerGet<T>(path: string): Promise<T> {
   const resp = await fetch(`${API_BASE}${path}`, { headers: HEADERS });
   if (!resp.ok) {
-    throw new Error(
+    throw new HetznerApiError(
       `Hetzner GET ${path} error (${resp.status}): ${await resp.text()}`,
+      resp.status,
     );
   }
   return resp.json();
 }
+
+// Errors from listing stock that are worth retrying (rate limit, 5xx, network failure)
+function isTransientError(e: unknown): boolean {
+  if (e instanceof HetznerApiError) {
+    return e.status === 429 || e.status >= 500;
+  }
+  return e instanceof TypeError;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const parserExternalB64 = fs
   .readFileSync(new URL("./parser_external.sh", import.meta.url))
@@ -137,34 +191,43 @@ export ENABLE_PROXY=${JSON.stringify(ENABLE_PROXY ? "1" : "0")}
 bash /usr/local/lib/odota/parser_external.sh
 `;
 
-const { server_types: allServerTypes } = await hetznerGet<{
-  server_types: ServerType[];
-}>("/server_types?per_page=100");
+type Candidate = { serverType: ServerType; location: string };
 
-let matchingTypes = allServerTypes.filter((st) => {
-  const name = st.name.toLowerCase();
+async function getMatchingTypes(): Promise<ServerType[]> {
+  const { server_types: allServerTypes } = await hetznerGet<{
+    server_types: ServerType[];
+  }>("/server_types?per_page=100");
+
+  const matchingTypes = allServerTypes.filter((st) => {
+    const name = st.name.toLowerCase();
+    if (st.cores < MIN_CORES) {
+      return false;
+    }
+    if (PREFERRED_TYPES.length) {
+      return PREFERRED_TYPES.includes(name);
+    }
+    return !st.deprecated && !st.deprecation && /^(cx|cax)\d+$/.test(name);
+  });
+
   if (PREFERRED_TYPES.length) {
-    return PREFERRED_TYPES.includes(name);
+    matchingTypes.sort(
+      (a, b) =>
+        PREFERRED_TYPES.indexOf(a.name.toLowerCase()) -
+        PREFERRED_TYPES.indexOf(b.name.toLowerCase()),
+    );
+  } else {
+    matchingTypes.sort(
+      (a, b) =>
+        b.cores - a.cores ||
+        b.memory - a.memory ||
+        (a.architecture === "x86" ? 0 : 1) - (b.architecture === "x86" ? 0 : 1),
+    );
   }
-  return !st.deprecated && !st.deprecation && /^(cx|cax)\d+$/.test(name);
-});
-
-if (PREFERRED_TYPES.length) {
-  matchingTypes.sort(
-    (a, b) =>
-      PREFERRED_TYPES.indexOf(a.name.toLowerCase()) -
-      PREFERRED_TYPES.indexOf(b.name.toLowerCase()),
-  );
-} else {
-  matchingTypes.sort(
-    (a, b) =>
-      b.cores - a.cores ||
-      b.memory - a.memory ||
-      (a.architecture === "x86" ? 0 : 1) - (b.architecture === "x86" ? 0 : 1),
-  );
+  return matchingTypes;
 }
 
 if (CHECK_ONLY) {
+  const matchingTypes = await getMatchingTypes();
   console.table(
     matchingTypes.map((st) => {
       const avail = (st.locations || [])
@@ -190,105 +253,159 @@ if (CHECK_ONLY) {
 }
 
 // Build ordered list of available (serverType, location) candidates
-const candidates: { serverType: ServerType; location: string }[] = [];
-const seen = new Set<string>();
+function buildCandidates(matchingTypes: ServerType[]): Candidate[] {
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>();
 
-for (const st of matchingTypes) {
-  const availableLocations = (st.locations || [])
-    .filter((loc) => loc.available && !loc.deprecation)
-    .map((loc) => loc.name.toLowerCase());
+  for (const st of matchingTypes) {
+    const availableLocations = (st.locations || [])
+      .filter((loc) => loc.available && !loc.deprecation)
+      .map((loc) => loc.name.toLowerCase());
 
-  const orderedLocations = PREFERRED_LOCATIONS.length
-    ? PREFERRED_LOCATIONS.filter((loc) => availableLocations.includes(loc))
-    : availableLocations;
+    const orderedLocations = PREFERRED_LOCATIONS.length
+      ? PREFERRED_LOCATIONS.filter((loc) => availableLocations.includes(loc))
+      : availableLocations;
 
-  for (const location of orderedLocations) {
-    const key = `${st.name}:${location}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      candidates.push({ serverType: st, location });
+    for (const location of orderedLocations) {
+      const key = `${st.name}:${location}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ serverType: st, location });
+      }
     }
   }
+  return candidates;
 }
 
-if (!candidates.length) {
-  throw new Error(
-    `No available CX/CAX instances found (types: ${PREFERRED_TYPES.join(",") || "any cx/cax"}, locations: ${PREFERRED_LOCATIONS.join(",") || "any"})`,
-  );
-}
-
-console.log(
-  "Found %s available candidate(s): %s",
-  candidates.length,
-  candidates.map((c) => `${c.serverType.name}@${c.location}`).join(", "),
-);
-
-for (const { serverType, location } of candidates) {
-  console.log(
-    "Attempting to create %s (%s [%s] in %s)...",
-    SERVER_NAME,
-    serverType.name,
-    serverType.architecture,
-    location,
-  );
-  const body: Record<string, any> = {
-    name: SERVER_NAME,
-    server_type: serverType.name,
-    location,
-    image: IMAGE,
-    start_after_create: true,
-    user_data: userData,
-    labels: LABELS,
-  };
-  if (SSH_KEYS.length) {
-    body.ssh_keys = SSH_KEYS;
-  }
-
-  const resp = await fetch(`${API_BASE}/servers`, {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify(body),
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    console.warn(
-      "Failed for %s@%s (%s): %s",
+/**
+ * Try to create a server from each candidate in order.
+ * @returns created: whether a server was created. retryable: whether at least one
+ * failure looked like a capacity problem (so trying again later may succeed).
+ */
+async function attemptCreate(
+  candidates: Candidate[],
+): Promise<{ created: boolean; retryable: boolean }> {
+  let retryable = false;
+  for (const { serverType, location } of candidates) {
+    console.log(
+      "Attempting to create %s (%s [%s] in %s)...",
+      SERVER_NAME,
       serverType.name,
+      serverType.architecture,
       location,
-      resp.status,
-      text,
     );
-    continue;
-  }
-
-  const data: {
-    server: {
-      id: number;
-      name: string;
-      status: string;
-      server_type?: { name?: string; architecture?: string };
-      location?: { name?: string };
-      datacenter?: { location?: { name?: string } };
-      public_net?: { ipv4?: { ip?: string } };
+    const body: Record<string, any> = {
+      name: SERVER_NAME,
+      server_type: serverType.name,
+      location,
+      image: IMAGE,
+      start_after_create: true,
+      user_data: userData,
+      labels: LABELS,
     };
-  } = await resp.json();
+    if (SSH_KEYS.length) {
+      body.ssh_keys = SSH_KEYS;
+    }
 
-  const s = data.server;
-  console.log("Created server:");
-  console.log("  ID:      ", s.id);
-  console.log("  Name:    ", s.name);
-  console.log(
-    "  Type:    ",
-    s.server_type?.name,
-    `(${s.server_type?.architecture})`,
-  );
-  console.log("  Location:", s.location?.name ?? s.datacenter?.location?.name);
-  console.log("  IPv4:    ", s.public_net?.ipv4?.ip);
-  console.log("  Status:  ", s.status);
-  console.log("  Labels:  ", JSON.stringify(LABELS));
-  console.log("Cloud-init log on host: /var/log/odota-parser-init.log");
-  process.exit(0);
+    const resp = await fetch(`${API_BASE}/servers`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      const text = await resp.text();
+      console.warn(
+        "Failed for %s@%s (%s): %s",
+        serverType.name,
+        location,
+        resp.status,
+        text,
+      );
+      let code = "";
+      try {
+        code = JSON.parse(text)?.error?.code ?? "";
+      } catch {}
+      if (RETRYABLE_ERROR_CODES.includes(code) || resp.status === 429) {
+        retryable = true;
+      }
+      continue;
+    }
+
+    const data: {
+      server: {
+        id: number;
+        name: string;
+        status: string;
+        server_type?: { name?: string; architecture?: string };
+        location?: { name?: string };
+        datacenter?: { location?: { name?: string } };
+        public_net?: { ipv4?: { ip?: string } };
+      };
+    } = await resp.json();
+
+    const s = data.server;
+    console.log("Created server:");
+    console.log("  ID:      ", s.id);
+    console.log("  Name:    ", s.name);
+    console.log(
+      "  Type:    ",
+      s.server_type?.name,
+      `(${s.server_type?.architecture})`,
+    );
+    console.log("  Location:", s.location?.name ?? s.datacenter?.location?.name);
+    console.log("  IPv4:    ", s.public_net?.ipv4?.ip);
+    console.log("  Status:  ", s.status);
+    console.log("  Labels:  ", JSON.stringify(LABELS));
+    console.log("Cloud-init log on host: /var/log/odota-parser-init.log");
+    return { created: true, retryable };
+  }
+  return { created: false, retryable };
 }
 
-throw new Error("Exhausted all available CX/CAX candidates without creating a server");
+const filterDescription = `types: ${PREFERRED_TYPES.join(",") || "any cx/cax"}, locations: ${PREFERRED_LOCATIONS.join(",") || "any"}, min cores: ${MIN_CORES}`;
+
+// Keep trying until a server is created (or retries are disabled / a non-retryable error occurs)
+while (true) {
+  let reason: string;
+  try {
+    const candidates = buildCandidates(await getMatchingTypes());
+    if (!candidates.length) {
+      reason = `No available CX/CAX instances found (${filterDescription})`;
+    } else {
+      console.log(
+        "Found %s available candidate(s): %s",
+        candidates.length,
+        candidates.map((c) => `${c.serverType.name}@${c.location}`).join(", "),
+      );
+      const result = await attemptCreate(candidates);
+      if (result.created) {
+        process.exit(0);
+      }
+      if (!result.retryable) {
+        throw new Error(
+          "Exhausted all available CX/CAX candidates without creating a server (no capacity-related errors, not retrying)",
+        );
+      }
+      reason = "Capacity ran out while creating the server";
+    }
+  } catch (e) {
+    if (!RETRY_INTERVAL_MS || !isTransientError(e)) {
+      throw e;
+    }
+    reason = `Transient API error: ${e instanceof Error ? e.message : e}`;
+  }
+
+  if (!RETRY_INTERVAL_MS) {
+    throw new Error(reason);
+  }
+  const next = new Date(Date.now() + RETRY_INTERVAL_MS);
+  console.log(
+    "[%s] %s. Retrying in %s min (at %s)...",
+    new Date().toISOString(),
+    reason,
+    RETRY_INTERVAL_MIN,
+    next.toISOString(),
+  );
+  await sleep(RETRY_INTERVAL_MS);
+}
