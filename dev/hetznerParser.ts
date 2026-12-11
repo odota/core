@@ -16,6 +16,9 @@
 //   MIN_CORES=0                 # only consider server types with at least this many vCPUs (or pass --min-cores=N)
 //                               # (applies on top of SERVER_TYPES, and to --check output)
 //   RETRY_INTERVAL_MIN=0        # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead; the default)
+//   CHECK_CX_CPU=0              # set to 1 to SSH into a newly created CX server after creation and log its CPU vendor
+//                               # (AMD vs Intel); the server is kept either way. CHECK_CX23_CPU/CX23_REQUIRE_AMD=1 are aliases
+//   CPU_CHECK_TIMEOUT_SEC=180   # seconds to wait for SSH when CHECK_CX_CPU=1 (0 = skip waiting)
 //   SERVER_TYPES=""             # comma-separated preference list, e.g. "cx53,cax41,cx43,cax31"
 //                               # (default: all non-deprecated cx/cax types sorted most powerful first, x86 preferred)
 //   LOCATIONS=""                # comma-separated location preference list, e.g. "fsn1,nbg1,hel1,ash,hil,sin"
@@ -30,6 +33,7 @@
 //   PROXY_PORT=80
 //   ENABLE_PROXY=1              # set to 0 to run parser only
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { loadEnvFile } from "node:process";
 
@@ -125,6 +129,17 @@ if (!Number.isFinite(RETRY_INTERVAL_MIN) || RETRY_INTERVAL_MIN < 0) {
   throw new Error("RETRY_INTERVAL_MIN must be a non-negative number");
 }
 const RETRY_INTERVAL_MS = RETRY_INTERVAL_MIN * 60 * 1000;
+const CHECK_CX_CPU =
+  process.env.CHECK_CX_CPU === "1" ||
+  process.env.CHECK_CX23_CPU === "1" ||
+  process.env.CX23_REQUIRE_AMD === "1";
+const CPU_CHECK_TIMEOUT_SEC = Number(
+  process.env.CPU_CHECK_TIMEOUT_SEC ?? "180",
+);
+if (!Number.isFinite(CPU_CHECK_TIMEOUT_SEC) || CPU_CHECK_TIMEOUT_SEC < 0) {
+  throw new Error("CPU_CHECK_TIMEOUT_SEC must be a non-negative number");
+}
+const CPU_CHECK_TIMEOUT_MS = CPU_CHECK_TIMEOUT_SEC * 1000;
 // Hetzner API error codes that mean "no capacity right now" (worth retrying later)
 const RETRYABLE_ERROR_CODES = [
   "resource_unavailable",
@@ -186,6 +201,114 @@ function isTransientError(e: unknown): boolean {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function runSsh(ip: string, command: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "ssh",
+      [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=10",
+        `root@${ip}`,
+        command,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`ssh to ${ip} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve(stdout);
+      } else {
+        reject(new Error(stderr.trim() || `ssh exited with code ${code}`));
+      }
+    });
+  });
+}
+
+/**
+ * SSH into a newly created server and log its CPU vendor/model. The Hetzner
+ * API does not expose the physical CPU, so this reads /proc/cpuinfo in the
+ * guest. Informational only: the server is kept whatever the outcome.
+ */
+async function checkCxCpu(
+  serverTypeName: string,
+  ip: string | undefined,
+): Promise<void> {
+  const label = `${serverTypeName} CPU check`;
+  if (!ip) {
+    console.warn("%s: no public IPv4 known; skipping check", label);
+    return;
+  }
+  if (!SSH_KEYS.length) {
+    console.warn(
+      "%s: no SSH keys were configured for this server; skipping check",
+      label,
+    );
+    return;
+  }
+  const deadline = Date.now() + CPU_CHECK_TIMEOUT_MS;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const out = await runSsh(
+        ip,
+        "grep -m1 '^vendor_id' /proc/cpuinfo; grep -m1 'model name' /proc/cpuinfo",
+        15000,
+      );
+      const vendor = out.match(/vendor_id\s*:\s*(\S+)/)?.[1] ?? "";
+      const model = out.match(/model name\s*:\s*(.+)/)?.[1]?.trim() ?? "";
+      const detail = model ? ` — ${model}` : "";
+      if (vendor === "AuthenticAMD") {
+        console.log("%s: AMD (%s)%s", label, vendor, detail);
+      } else if (vendor === "GenuineIntel") {
+        console.warn(
+          "%s: Intel (%s)%s — not AMD; keeping server",
+          label,
+          vendor,
+          detail,
+        );
+      } else {
+        console.warn(
+          "%s: unknown CPU vendor '%s'%s; keeping server",
+          label,
+          vendor,
+          detail,
+        );
+      }
+      return;
+    } catch (e) {
+      lastError = e;
+      await sleep(5000);
+    }
+  }
+  console.warn(
+    "%s: could not SSH to %s within %ss (%s); keeping server",
+    label,
+    ip,
+    CPU_CHECK_TIMEOUT_SEC,
+    lastError instanceof Error ? lastError.message : lastError,
+  );
+}
 
 const parserExternalB64 = fs
   .readFileSync(new URL("./parser_external.sh", import.meta.url))
@@ -380,6 +503,9 @@ async function attemptCreate(
     console.log("  Status:  ", s.status);
     console.log("  Labels:  ", JSON.stringify(LABELS));
     console.log("Cloud-init log on host: /var/log/odota-parser-init.log");
+    if (CHECK_CX_CPU && /^cx\d+$/i.test(serverType.name)) {
+      await checkCxCpu(serverType.name, s.public_net?.ipv4?.ip);
+    }
     return { created: true, retryable };
   }
   return { created: false, retryable };
