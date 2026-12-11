@@ -7,14 +7,15 @@
 //   node dev/hetznerParser.ts --check   # check stock without creating a server
 //   node dev/hetznerParser.ts --min-cores=8   # only consider server types with >= 8 vCPUs
 //
-// If no matching stock is available, the script waits and retries (default: every 15 minutes)
-// until a server is created. Stop it with Ctrl-C.
+// By default, if no matching stock is available the script fails immediately
+// instead of retrying; set RETRY_INTERVAL_MIN to wait and retry (every N
+// minutes) until a server is created. Stop a retrying run with Ctrl-C.
 //
 // Optional env vars:
 //   CHECK_ONLY=0                # set to 1 (or pass --check) to only print available stock
 //   MIN_CORES=0                 # only consider server types with at least this many vCPUs (or pass --min-cores=N)
 //                               # (applies on top of SERVER_TYPES, and to --check output)
-//   RETRY_INTERVAL_MIN=15       # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead)
+//   RETRY_INTERVAL_MIN=0        # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead; the default)
 //   SERVER_TYPES=""             # comma-separated preference list, e.g. "cx53,cax41,cx43,cax31"
 //                               # (default: all non-deprecated cx/cax types sorted most powerful first, x86 preferred)
 //   LOCATIONS=""                # comma-separated location preference list, e.g. "fsn1,nbg1,hel1,ash,hil,sin"
@@ -100,7 +101,7 @@ const MIN_CORES = Number(getArg("min-cores") ?? process.env.MIN_CORES ?? "0");
 if (!Number.isInteger(MIN_CORES) || MIN_CORES < 0) {
   throw new Error("MIN_CORES / --min-cores must be a non-negative integer");
 }
-const RETRY_INTERVAL_MIN = Number(process.env.RETRY_INTERVAL_MIN ?? "15");
+const RETRY_INTERVAL_MIN = Number(process.env.RETRY_INTERVAL_MIN ?? "0");
 if (!Number.isFinite(RETRY_INTERVAL_MIN) || RETRY_INTERVAL_MIN < 0) {
   throw new Error("RETRY_INTERVAL_MIN must be a non-negative number");
 }
