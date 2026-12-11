@@ -218,10 +218,6 @@ async function runTick(): Promise<boolean> {
             ...process.env,
             SERVER_TYPES: type,
             PARSER_LABEL,
-            // hetznerParser.ts creates COUNT servers per invocation; the
-            // pool creates and health-checks nodes one at a time
-            COUNT: "1",
-            SERVER_COUNT: "1",
           },
         });
       } catch {

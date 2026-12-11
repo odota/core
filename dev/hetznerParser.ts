@@ -4,28 +4,23 @@
 //
 // Usage:
 //   HETZNER_TOKEN=... RETRIEVER_SECRET=... node dev/hetznerParser.ts
-//   HETZNER_TOKEN=... RETRIEVER_SECRET=... COUNT=3 node dev/hetznerParser.ts
 //   node dev/hetznerParser.ts --check   # check stock without creating a server
 //   node dev/hetznerParser.ts --min-cores=8   # only consider server types with >= 8 vCPUs
-//   node dev/hetznerParser.ts --count=3       # create up to 3 servers before exiting
 //
 // If no matching stock is available, the script waits and retries (default: every 15 minutes)
-// until the requested number of servers has been created. Stop it with Ctrl-C.
+// until a server is created. Stop it with Ctrl-C.
 //
 // Optional env vars:
 //   CHECK_ONLY=0                # set to 1 (or pass --check) to only print available stock
-//   COUNT=1                     # number of servers to create before exiting (or pass --count=N,
-//                               # SERVER_COUNT is accepted as an alias)
 //   MIN_CORES=0                 # only consider server types with at least this many vCPUs (or pass --min-cores=N)
 //                               # (applies on top of SERVER_TYPES, and to --check output)
-//   RETRY_INTERVAL_MIN=15       # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead;
-//                               # with COUNT > 1, exits 0 with the servers created so far)
+//   RETRY_INTERVAL_MIN=15       # minutes to wait before retrying when no stock is available (0 = don't retry, fail instead)
 //   SERVER_TYPES=""             # comma-separated preference list, e.g. "cx53,cax41,cx43,cax31"
 //                               # (default: all non-deprecated cx/cax types sorted most powerful first, x86 preferred)
 //   LOCATIONS=""                # comma-separated location preference list, e.g. "fsn1,nbg1,hel1,ash,hil,sin"
 //                               # (default: all locations with availability)
 //   IMAGE=docker-ce
-//   SERVER_NAME=odota-parser-<timestamp>  # base name; when COUNT > 1, "-1", "-2", ... is appended per server
+//   SERVER_NAME=odota-parser-<timestamp>
 //   PARSER_LABEL=role=odota-parser  # Hetzner label(s) to tag the node (comma-separated key=value)
 //   SSH_KEYS=24736594            # comma-separated Hetzner SSH key names or IDs
 //   SERVICE_REGISTRY_HOST=api.opendota.com
@@ -65,8 +60,7 @@ const PREFERRED_LOCATIONS = (
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
 const IMAGE = process.env.IMAGE || "docker-ce";
-const SERVER_NAME_BASE =
-  process.env.SERVER_NAME || `odota-parser-${Date.now()}`;
+const SERVER_NAME = process.env.SERVER_NAME || `odota-parser-${Date.now()}`;
 const PARSER_LABEL = process.env.PARSER_LABEL || "role=odota-parser";
 const LABELS: Record<string, string> = Object.fromEntries(
   PARSER_LABEL.split(",")
@@ -105,14 +99,6 @@ function getArg(name: string): string | undefined {
 const MIN_CORES = Number(getArg("min-cores") ?? process.env.MIN_CORES ?? "0");
 if (!Number.isInteger(MIN_CORES) || MIN_CORES < 0) {
   throw new Error("MIN_CORES / --min-cores must be a non-negative integer");
-}
-const COUNT = Number(
-  getArg("count") ?? process.env.COUNT ?? process.env.SERVER_COUNT ?? "1",
-);
-if (!Number.isInteger(COUNT) || COUNT < 1) {
-  throw new Error(
-    "COUNT / SERVER_COUNT / --count must be a positive integer",
-  );
 }
 const RETRY_INTERVAL_MIN = Number(process.env.RETRY_INTERVAL_MIN ?? "15");
 if (!Number.isFinite(RETRY_INTERVAL_MIN) || RETRY_INTERVAL_MIN < 0) {
@@ -292,136 +278,94 @@ function buildCandidates(matchingTypes: ServerType[]): Candidate[] {
 }
 
 /**
- * Try to create up to `needed` servers from the candidates in order, reusing
- * the most preferred candidate for consecutive servers until it fails, then
- * falling through to the next candidate.
- * @param createdBefore - servers already created in earlier rounds (used for
- *   unique names and progress logging across retry rounds)
- * @returns created: how many servers were created this round. retryable:
- *   whether at least one failure looked like a capacity problem (so trying
- *   again later may succeed).
+ * Try to create a server from each candidate in order.
+ * @returns created: whether a server was created. retryable: whether at least one
+ * failure looked like a capacity problem (so trying again later may succeed).
  */
 async function attemptCreate(
   candidates: Candidate[],
-  needed: number,
-  createdBefore: number,
-): Promise<{ created: number; retryable: boolean }> {
-  let created = 0;
+): Promise<{ created: boolean; retryable: boolean }> {
   let retryable = false;
   for (const { serverType, location } of candidates) {
-    while (created < needed) {
-      // Later servers in the same run need distinct names; failed attempts
-      // reuse the next server's name until one succeeds.
-      const serverName =
-        COUNT > 1
-          ? `${SERVER_NAME_BASE}-${createdBefore + created + 1}`
-          : SERVER_NAME_BASE;
-      console.log(
-        "Attempting to create %s (%s [%s] in %s) [%s/%s]...",
-        serverName,
+    console.log(
+      "Attempting to create %s (%s [%s] in %s)...",
+      SERVER_NAME,
+      serverType.name,
+      serverType.architecture,
+      location,
+    );
+    const body: Record<string, any> = {
+      name: SERVER_NAME,
+      server_type: serverType.name,
+      location,
+      image: IMAGE,
+      start_after_create: true,
+      user_data: userData,
+      labels: LABELS,
+    };
+    if (SSH_KEYS.length) {
+      body.ssh_keys = SSH_KEYS;
+    }
+
+    const resp = await fetch(`${API_BASE}/servers`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      const text = await resp.text();
+      console.warn(
+        "Failed for %s@%s (%s): %s",
         serverType.name,
-        serverType.architecture,
         location,
-        createdBefore + created + 1,
-        COUNT,
+        resp.status,
+        text,
       );
-      const body: Record<string, any> = {
-        name: serverName,
-        server_type: serverType.name,
-        location,
-        image: IMAGE,
-        start_after_create: true,
-        user_data: userData,
-        labels: LABELS,
-      };
-      if (SSH_KEYS.length) {
-        body.ssh_keys = SSH_KEYS;
-      }
-
+      let code = "";
       try {
-        const resp = await fetch(`${API_BASE}/servers`, {
-          method: "POST",
-          headers: HEADERS,
-          body: JSON.stringify(body),
-        });
-
-        if (!resp.ok) {
-          const text = await resp.text();
-          console.warn(
-            "Failed for %s@%s (%s): %s",
-            serverType.name,
-            location,
-            resp.status,
-            text,
-          );
-          let code = "";
-          try {
-            code = JSON.parse(text)?.error?.code ?? "";
-          } catch {}
-          if (RETRYABLE_ERROR_CODES.includes(code) || resp.status === 429) {
-            retryable = true;
-          }
-          break; // fall through to the next candidate
-        }
-
-        const data: {
-          server: {
-            id: number;
-            name: string;
-            status: string;
-            server_type?: { name?: string; architecture?: string };
-            location?: { name?: string };
-            datacenter?: { location?: { name?: string } };
-            public_net?: { ipv4?: { ip?: string } };
-          };
-        } = await resp.json();
-
-        const s = data.server;
-        console.log("Created server:");
-        console.log("  ID:      ", s.id);
-        console.log("  Name:    ", s.name);
-        console.log(
-          "  Type:    ",
-          s.server_type?.name,
-          `(${s.server_type?.architecture})`,
-        );
-        console.log(
-          "  Location:",
-          s.location?.name ?? s.datacenter?.location?.name,
-        );
-        console.log("  IPv4:    ", s.public_net?.ipv4?.ip);
-        console.log("  Status:  ", s.status);
-        console.log("  Labels:  ", JSON.stringify(LABELS));
-        console.log("Cloud-init log on host: /var/log/odota-parser-init.log");
-        created++;
-      } catch (e) {
-        // e.g. a network failure creating this candidate; don't lose the
-        // servers already created this round, move on to the next candidate
-        console.warn(
-          "Failed for %s@%s: %s",
-          serverType.name,
-          location,
-          e instanceof Error ? e.message : e,
-        );
-        if (isTransientError(e)) {
-          retryable = true;
-        }
-        break;
+        code = JSON.parse(text)?.error?.code ?? "";
+      } catch {}
+      if (RETRYABLE_ERROR_CODES.includes(code) || resp.status === 429) {
+        retryable = true;
       }
+      continue;
     }
-    if (created >= needed) {
-      break;
-    }
+
+    const data: {
+      server: {
+        id: number;
+        name: string;
+        status: string;
+        server_type?: { name?: string; architecture?: string };
+        location?: { name?: string };
+        datacenter?: { location?: { name?: string } };
+        public_net?: { ipv4?: { ip?: string } };
+      };
+    } = await resp.json();
+
+    const s = data.server;
+    console.log("Created server:");
+    console.log("  ID:      ", s.id);
+    console.log("  Name:    ", s.name);
+    console.log(
+      "  Type:    ",
+      s.server_type?.name,
+      `(${s.server_type?.architecture})`,
+    );
+    console.log("  Location:", s.location?.name ?? s.datacenter?.location?.name);
+    console.log("  IPv4:    ", s.public_net?.ipv4?.ip);
+    console.log("  Status:  ", s.status);
+    console.log("  Labels:  ", JSON.stringify(LABELS));
+    console.log("Cloud-init log on host: /var/log/odota-parser-init.log");
+    return { created: true, retryable };
   }
-  return { created, retryable };
+  return { created: false, retryable };
 }
 
 const filterDescription = `types: ${PREFERRED_TYPES.join(",") || "any cx/cax"}, locations: ${PREFERRED_LOCATIONS.join(",") || "any"}, min cores: ${MIN_CORES}`;
 
-// Keep trying until COUNT servers are created (or retries are disabled / a
-// non-retryable error occurs). Servers created in earlier rounds count
-// towards COUNT across retries.
-let createdTotal = 0;
+// Keep trying until a server is created (or retries are disabled / a non-retryable error occurs)
 while (true) {
   let reason: string;
   try {
@@ -434,54 +378,32 @@ while (true) {
         candidates.length,
         candidates.map((c) => `${c.serverType.name}@${c.location}`).join(", "),
       );
-      const result = await attemptCreate(
-        candidates,
-        COUNT - createdTotal,
-        createdTotal,
-      );
-      createdTotal += result.created;
-      if (createdTotal >= COUNT) {
-        console.log("Created %s/%s server(s). Done.", createdTotal, COUNT);
+      const result = await attemptCreate(candidates);
+      if (result.created) {
         process.exit(0);
       }
       if (!result.retryable) {
         throw new Error(
-          `Exhausted all available CX/CAX candidates after creating ${createdTotal}/${COUNT} server(s) (no capacity-related errors, not retrying)`,
+          "Exhausted all available CX/CAX candidates without creating a server (no capacity-related errors, not retrying)",
         );
       }
       reason = "Capacity ran out while creating the server";
     }
   } catch (e) {
-    if (!isTransientError(e)) {
+    if (!RETRY_INTERVAL_MS || !isTransientError(e)) {
       throw e;
     }
-    if (!RETRY_INTERVAL_MS && !createdTotal) {
-      throw e;
-    }
-    // With retries disabled but some servers already created, fall through
-    // to exit 0 with the partial count below instead of throwing.
     reason = `Transient API error: ${e instanceof Error ? e.message : e}`;
   }
 
   if (!RETRY_INTERVAL_MS) {
-    if (createdTotal > 0) {
-      console.log(
-        "Created %s/%s server(s); %s and retries are disabled, exiting with partial count.",
-        createdTotal,
-        COUNT,
-        reason,
-      );
-      process.exit(0);
-    }
     throw new Error(reason);
   }
   const next = new Date(Date.now() + RETRY_INTERVAL_MS);
   console.log(
-    "[%s] %s. Created %s/%s server(s). Retrying in %s min (at %s)...",
+    "[%s] %s. Retrying in %s min (at %s)...",
     new Date().toISOString(),
     reason,
-    createdTotal,
-    COUNT,
     RETRY_INTERVAL_MIN,
     next.toISOString(),
   );
