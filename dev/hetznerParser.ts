@@ -20,7 +20,9 @@
 //                               # (default: all non-deprecated cx/cax types sorted most powerful first, x86 preferred)
 //   LOCATIONS=""                # comma-separated location preference list, e.g. "fsn1,nbg1,hel1,ash,hil,sin"
 //                               # (default: all locations with availability)
-//   IMAGE=docker-ce
+//   IMAGE=docker-ce             # default image for all server types except cpx02 (see CPX02_IMAGE)
+//   CPX02_IMAGE=467870583       # image for cpx02 servers (Ubuntu 24.04 + Docker snapshot, 20GB disk;
+//                               # docker-ce needs 40GB and does not fit cpx02). Ignored if IMAGE is set explicitly
 //   SERVER_NAME=odota-parser-<timestamp>
 //   PARSER_LABEL=role=odota-parser  # Hetzner label(s) to tag the node (comma-separated key=value)
 //   SSH_KEYS=24736594            # comma-separated Hetzner SSH key names or IDs
@@ -61,6 +63,23 @@ const PREFERRED_LOCATIONS = (
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
 const IMAGE = process.env.IMAGE || "docker-ce";
+const IMAGE_IS_EXPLICIT = Boolean(process.env.IMAGE);
+// docker-ce has a 40GB disk_size and cannot be used on cpx02 (20GB disk), so
+// cpx02 servers use our Ubuntu 24.04 + Docker snapshot image (20GB) instead
+// unless IMAGE was set explicitly. Referenced by ID (custom snapshots are
+// unnamed in the Hetzner API); CPX02_IMAGE may override it.
+const CPX02_IMAGE: string | number = (() => {
+  const raw = process.env.CPX02_IMAGE || "467870583";
+  return /^\d+$/.test(raw) ? Number(raw) : raw;
+})();
+
+function imageForServerType(serverTypeName: string): string | number {
+  if (serverTypeName.toLowerCase() === "cpx02" && !IMAGE_IS_EXPLICIT) {
+    return CPX02_IMAGE;
+  }
+  return IMAGE;
+}
+
 const SERVER_NAME = process.env.SERVER_NAME || `odota-parser-${Date.now()}`;
 const PARSER_LABEL = process.env.PARSER_LABEL || "role=odota-parser";
 const LABELS: Record<string, string> = Object.fromEntries(
@@ -288,18 +307,20 @@ async function attemptCreate(
 ): Promise<{ created: boolean; retryable: boolean }> {
   let retryable = false;
   for (const { serverType, location } of candidates) {
+    const image = imageForServerType(serverType.name);
     console.log(
-      "Attempting to create %s (%s [%s] in %s)...",
+      "Attempting to create %s (%s [%s] in %s, image %s)...",
       SERVER_NAME,
       serverType.name,
       serverType.architecture,
       location,
+      image,
     );
     const body: Record<string, any> = {
       name: SERVER_NAME,
       server_type: serverType.name,
       location,
-      image: IMAGE,
+      image,
       start_after_create: true,
       user_data: userData,
       labels: LABELS,
