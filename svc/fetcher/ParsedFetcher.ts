@@ -50,14 +50,26 @@ export class ParsedFetcher extends MatchFetcherBase<ParsedData> {
     // bunzip: 6716ms (bunzip2 7503212404_1277518156.dem.bz2)
     // parse: 9407ms (curl -X POST --data-binary "@7503212404_1277518156.dem" odota-parser:5600 > output.log)
     // process: 3278ms (node processors/createParsedDataBlob.mjs < output.log)
-    const parseUrl = await getRandomParserUrl(`/blob?replay_url=${url}`);
-    console.log("[PARSER]", parseUrl);
-    const resp = await fetch(parseUrl, {
-      signal: AbortSignal.timeout(180000),
-    });
+    // A 503 means the chosen parser had no free parse permit (it fails fast
+    // instead of queueing), so retry the request on another random parser
+    // before failing the job.
+    const maxAttempts = 5;
+    let resp: Response | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const parseUrl = await getRandomParserUrl(`/blob?replay_url=${url}`);
+      console.log("[PARSER]", parseUrl);
+      resp = await fetch(parseUrl, {
+        signal: AbortSignal.timeout(180000),
+      });
+      if (resp.status !== 503) {
+        break;
+      }
+      console.log("[PARSER] returned 503 (no parse permit available); retrying");
+      await resp.text().catch(() => undefined);
+    }
     // Throw if the http response is 4xx or 5xx (and not consume an attempt)
-    if (!resp.ok) {
-      throw new Error(`Parser response not ok: ${resp.status}`);
+    if (!resp || !resp.ok) {
+      throw new Error(`Parser response not ok: ${resp?.status}`);
     }
     const text = await resp.text();
     const parseData: ParsedData | null = text ? JSON.parse(text) : null;
