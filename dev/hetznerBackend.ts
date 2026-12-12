@@ -1,5 +1,5 @@
 // Provisions a Hetzner Cloud CCX43 backend node in Helsinki (hel1) with a
-// dedicated 3.3 TB (3300 GB) ClickHouse volume and deploys Postgres, Redis,
+// dedicated 3.5 TB (3500 GB) ClickHouse volume and deploys Postgres, Redis,
 // ClickHouse, and odota/core via cloud-init + systemd.
 //
 // Usage:
@@ -10,7 +10,7 @@
 //   LOCATION=hel1
 //   IMAGE=ubuntu-24.04
 //   SERVER_NAME=odota-backend-<timestamp>
-//   CLICKHOUSE_VOLUME_SIZE_GB=3300
+//   CLICKHOUSE_VOLUME_SIZE_GB=3500
 //   CLICKHOUSE_VOLUME_ID=""     # reuse an existing Hetzner volume ID instead of creating one
 //   CLICKHOUSE_VOLUME_NAME=odota-clickhouse-<timestamp>
 //   SSH_KEYS=24736594            # comma-separated Hetzner SSH key names or IDs
@@ -44,7 +44,7 @@ const IMAGE = process.env.IMAGE || "ubuntu-24.04";
 const TIMESTAMP = Date.now();
 const SERVER_NAME = process.env.SERVER_NAME || `odota-backend-${TIMESTAMP}`;
 const CLICKHOUSE_VOLUME_SIZE_GB = Number(
-  process.env.CLICKHOUSE_VOLUME_SIZE_GB || "3300",
+  process.env.CLICKHOUSE_VOLUME_SIZE_GB || "3500",
 );
 const EXISTING_VOLUME_ID = process.env.CLICKHOUSE_VOLUME_ID
   ? Number(process.env.CLICKHOUSE_VOLUME_ID)
