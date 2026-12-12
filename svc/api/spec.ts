@@ -1565,6 +1565,16 @@ You can use the API without a key, but registering for a key allows increased ra
               },
             },
           },
+          {
+            name: "pro",
+            in: "query",
+            description:
+              "Search professional matches instead of public matches (true/false)",
+            required: false,
+            schema: {
+              type: "boolean",
+            },
+          },
         ],
         responses: {
           200: {
@@ -1599,8 +1609,9 @@ You can use the API without a key, but registering for a key allows increased ra
           }
           const t0 = rawT0.map(Number);
           const t1 = rawT1.map(Number);
+          const isPro = req.query.pro === "true" || req.query.pro === "1";
           // Construct key for redis
-          const key = `combos:${matchupToString(t0, t1, true)}`;
+          const key = `combos:${isPro ? "pro:" : ""}${matchupToString(t0, t1, true)}`;
           const reply = await redis.get(key);
           if (reply) {
             return res.end(reply);
@@ -1612,6 +1623,44 @@ You can use the API without a key, but registering for a key allows increased ra
           const inverted = false;
           const teamA = inverted ? t1 : t0;
           const teamB = inverted ? t0 : t1;
+          if (isPro) {
+            if (!teamA.length && !teamB.length) {
+              return res.json([]);
+            }
+            // Pro matches are stored per player in player_matches. Find the
+            // matching games with one pass over the picked heroes (using the
+            // hero_id index), then read the full lineups for only those games.
+            const { rows } = await db.query(
+              `WITH candidates AS (
+                SELECT match_id
+                FROM player_matches
+                WHERE hero_id = ANY($3::int[])
+                GROUP BY match_id
+                HAVING (
+                  count(*) FILTER (WHERE hero_id = ANY($1::int[]) AND player_slot < 128) = cardinality($1::int[])
+                  AND count(*) FILTER (WHERE hero_id = ANY($2::int[]) AND player_slot >= 128) = cardinality($2::int[])
+                ) OR (
+                  count(*) FILTER (WHERE hero_id = ANY($2::int[]) AND player_slot < 128) = cardinality($2::int[])
+                  AND count(*) FILTER (WHERE hero_id = ANY($1::int[]) AND player_slot >= 128) = cardinality($1::int[])
+                )
+                ORDER BY match_id DESC
+                LIMIT 100
+              )
+              SELECT m.match_id,
+                array_agg(pm.hero_id ORDER BY pm.player_slot) FILTER (WHERE pm.player_slot < 128) AS teama,
+                array_agg(pm.hero_id ORDER BY pm.player_slot) FILTER (WHERE pm.player_slot >= 128) AS teamb,
+                m.radiant_win AS teamawin,
+                m.start_time
+              FROM candidates c
+              JOIN matches m USING (match_id)
+              JOIN player_matches pm USING (match_id)
+              GROUP BY m.match_id
+              ORDER BY m.match_id DESC`,
+              [teamA, teamB, [...teamA, ...teamB]],
+            );
+            redis.setex(key, 60, JSON.stringify(rows));
+            return res.json(rows);
+          }
           const { rows } = await db.query(
             "select match_id, radiant_team as teamA, dire_team as teamB, radiant_win as teamAWin, start_time from public_matches where (radiant_team @> $1 AND dire_team @> $2) OR (radiant_team @> $3 AND dire_team @> $4) order by match_id desc limit 10",
             [teamA, teamB, teamB, teamA],

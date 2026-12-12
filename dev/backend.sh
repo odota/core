@@ -69,7 +69,7 @@ container_unit redis /var/lib/redis "" \
 
 # Java replay parser, listens on :5600 (core's default PARSER_HOST is localhost:5600)
 container_unit parseServer "" "" \
-  --cpus=16 \
+  --cpus=12 --memory=24g \
   -e SERVICE_REGISTRY_HOST=api.opendota.com -e RETRIEVER_SECRET=REPLACE_ME \
   odota/parser
 

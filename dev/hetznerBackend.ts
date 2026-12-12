@@ -24,7 +24,8 @@
 //   REDIS_IMAGE=redis:7
 //   CORE_IMAGE=odota/core:latest
 //   PARSER_IMAGE=odota/parser   # Java replay parser (parseServer container, port 5600)
-//   PARSER_CPUS=16              # CPU limit (docker --cpus) for the parseServer container
+//   PARSER_CPUS=12              # CPU limit (docker --cpus) for the parseServer container
+//   PARSER_MEMORY=24g           # memory limit (docker --memory) for the parseServer container
 
 import fs from "node:fs";
 import { loadEnvFile } from "node:process";
@@ -73,10 +74,11 @@ const CLICKHOUSE_IMAGE =
 const REDIS_IMAGE = process.env.REDIS_IMAGE || "redis:7";
 const CORE_IMAGE = process.env.CORE_IMAGE || "odota/core:latest";
 const PARSER_IMAGE = process.env.PARSER_IMAGE || "odota/parser";
-const PARSER_CPUS = Number(process.env.PARSER_CPUS || "16");
+const PARSER_CPUS = Number(process.env.PARSER_CPUS || "12");
 if (!Number.isFinite(PARSER_CPUS) || PARSER_CPUS <= 0) {
   throw new Error("PARSER_CPUS must be a positive number");
 }
+const PARSER_MEMORY = process.env.PARSER_MEMORY || "24g";
 
 const API_BASE = "https://api.hetzner.cloud/v1";
 const HEADERS = {
@@ -324,7 +326,8 @@ container_unit redis "" "" \\
   ${REDIS_IMAGE} /usr/local/bin/redis-server
 
 container_unit parseServer "" "" \\
-  --cpus=${PARSER_CPUS} \\
+  --cpus=${PARSER_CPUS} --memory=${PARSER_MEMORY} \\
+  --env-file /etc/odota.env \\
   ${PARSER_IMAGE}
 
 container_unit backend "" "postgres.service redis.service clickhouse.service parseServer.service" \\
