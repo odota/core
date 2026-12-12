@@ -53,7 +53,7 @@ export class ParsedFetcher extends MatchFetcherBase<ParsedData> {
     const parseUrl = await getRandomParserUrl(`/blob?replay_url=${url}`);
     console.log("[PARSER]", parseUrl);
     const resp = await fetch(parseUrl, {
-      signal: AbortSignal.timeout(300000),
+      signal: AbortSignal.timeout(180000),
     });
     // Throw if the http response is 4xx or 5xx (and not consume an attempt)
     if (!resp.ok) {
