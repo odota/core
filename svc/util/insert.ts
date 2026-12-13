@@ -403,7 +403,7 @@ export async function insertMatch(
 
   async function queueRate(trx: pg.PoolClient) {
     // Decide whether to rate the match
-    // Rate a percentage of ranked, unranked (hero rankings only), and turbo matches
+    // Rate a percentage of ranked, unranked, and turbo matches
     if (
       options.origin === "scanner" &&
       options.type === "api" &&
