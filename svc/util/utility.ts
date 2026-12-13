@@ -388,6 +388,10 @@ export function isRanked(match: { lobby_type: number }) {
   return match.lobby_type === 7;
 }
 
+export function isUnranked(match: { lobby_type: number }) {
+  return match.lobby_type === 0;
+}
+
 /**
  * Determines if a player won
  * */

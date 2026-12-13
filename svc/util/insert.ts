@@ -10,6 +10,7 @@ import {
   isRadiant,
   isRanked,
   isTurbo,
+  isUnranked,
 } from "./utility.ts";
 import { getMatchRankTier, getTrackedPlayers } from "./queries.ts";
 import { getPGroup } from "./pgroup.ts";
@@ -22,6 +23,7 @@ import {
   getLaneFromPosData,
   getPatchIndex,
   isProMatch,
+  isSignificant,
   transformMatch,
 } from "./compute.ts";
 import type pg from "pg";
@@ -401,7 +403,7 @@ export async function insertMatch(
 
   async function queueRate(trx: pg.PoolClient) {
     // Decide whether to rate the match
-    // Rate a percentage of ranked matches
+    // Rate a percentage of ranked, unranked (hero rankings only), and turbo matches
     if (
       options.origin === "scanner" &&
       options.type === "api" &&
@@ -409,24 +411,25 @@ export async function insertMatch(
       "match_seq_num" in match &&
       ((isRanked(match) &&
         match.match_id % 100 < Number(config.RATING_PERCENT)) ||
+        (isUnranked(match) &&
+          isSignificant(match) &&
+          match.match_id % 100 < Number(config.RATING_PERCENT_UNRANKED)) ||
         (isTurbo(match) &&
           match.match_id % 100 < Number(config.RATING_PERCENT_TURBO)))
     ) {
-      // Only populate hero info for ranked matches (used for hero_ranking updates)
-      const players = isRanked(match)
-        ? match.players.map((p) => ({
-            player_slot: p.player_slot,
-            hero_id: p.hero_id,
-          }))
-        : null;
+      const players = match.players.map((p) => ({
+        player_slot: p.player_slot,
+        hero_id: p.hero_id,
+      }));
       await trx.query(
-        "INSERT INTO rating_queue(match_seq_num, match_id, radiant_win, game_mode, players) VALUES($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        "INSERT INTO rating_queue(match_seq_num, match_id, radiant_win, game_mode, lobby_type, players) VALUES($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
         [
           match.match_seq_num,
           match.match_id,
           match.radiant_win,
           match.game_mode,
-          players ? JSON.stringify(players) : null,
+          match.lobby_type,
+          JSON.stringify(players),
         ],
       );
       doGcData = true;

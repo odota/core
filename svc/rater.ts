@@ -1,7 +1,7 @@
 import { apiFetcher, gcFetcher } from "./fetcher/allFetchers.ts";
 import db, { withTransaction } from "./store/db.ts";
 import { redisCount } from "./store/redis.ts";
-import { average, isRadiant, isTurbo } from "./util/utility.ts";
+import { average, isRadiant, isRanked, isTurbo } from "./util/utility.ts";
 import { addReliableJob, runInLoop } from "./store/queue.ts";
 import { PRIORITY } from "./util/priority.ts";
 import {
@@ -26,9 +26,10 @@ await runInLoop(async function rate() {
     match_id: number;
     radiant_win: boolean;
     game_mode: number;
+    lobby_type: number | null;
     players: RatingQueuePlayer[] | null;
   }>(
-    "SELECT match_seq_num, match_id, radiant_win, game_mode, players from rating_queue order by match_seq_num ASC LIMIT 1",
+    "SELECT match_seq_num, match_id, radiant_win, game_mode, lobby_type, players from rating_queue order by match_seq_num ASC LIMIT 1",
   );
   const row = rows[0];
   if (!row) {
@@ -63,6 +64,10 @@ await runInLoop(async function rate() {
   }
   const now = new Date();
   const turbo = isTurbo(row);
+  const updatePlayerRating =
+    turbo ||
+    row.lobby_type == null ||
+    isRanked({ lobby_type: row.lobby_type });
   const tableName = turbo ? "player_computed_mmr_turbo" : "player_computed_mmr";
   const { rows: existingRatings } = await db.query<{
     account_id: number;
@@ -121,7 +126,7 @@ await runInLoop(async function rate() {
   }
 
   await withTransaction(async (trx) => {
-    // Batch-fetch existing hero rankings for ranked matches
+    // Batch-fetch existing hero rankings for non-turbo matches
     const heroMap = new Map<
       string,
       { rating: number; rd: number; lastPlayed: Date | null }
@@ -157,36 +162,38 @@ await runInLoop(async function rate() {
       const score = rad ? win1 : win2;
       const oppRating = rad ? currRating2 : currRating1;
       const oppRd = rad ? teamRd2 : teamRd1;
-      const { rating: oldRating, rd: oldRd } = getPlayerState(accountId);
-      const { rating: newRating, rd: newRd, delta } = glickoUpdate({
-        rating: oldRating,
-        rd: oldRd,
-        expected: rad ? e1 : e2,
-        oppRd,
-        score,
-      });
-      console.log(
-        "account_id: %s, oldRating: %s, newRating: %s, delta: %s, rd: %s -> %s",
-        accountId,
-        oldRating,
-        newRating,
-        delta,
-        oldRd,
-        newRd,
-      );
-      await trx.query(
-        `INSERT INTO ${tableName}(account_id, computed_mmr, delta, match_id, rd, last_rated_at)
-         VALUES($1, $2, $3, $4, $5, $6)
-         ON CONFLICT(account_id) DO UPDATE SET
-           computed_mmr = EXCLUDED.computed_mmr,
-           delta = EXCLUDED.delta,
-           match_id = EXCLUDED.match_id,
-           rd = EXCLUDED.rd,
-           last_rated_at = EXCLUDED.last_rated_at`,
-        [accountId, newRating, delta, row.match_id, newRd, now],
-      );
+      if (updatePlayerRating) {
+        const { rating: oldRating, rd: oldRd } = getPlayerState(accountId);
+        const { rating: newRating, rd: newRd, delta } = glickoUpdate({
+          rating: oldRating,
+          rd: oldRd,
+          expected: rad ? e1 : e2,
+          oppRd,
+          score,
+        });
+        console.log(
+          "account_id: %s, oldRating: %s, newRating: %s, delta: %s, rd: %s -> %s",
+          accountId,
+          oldRating,
+          newRating,
+          delta,
+          oldRd,
+          newRd,
+        );
+        await trx.query(
+          `INSERT INTO ${tableName}(account_id, computed_mmr, delta, match_id, rd, last_rated_at)
+           VALUES($1, $2, $3, $4, $5, $6)
+           ON CONFLICT(account_id) DO UPDATE SET
+             computed_mmr = EXCLUDED.computed_mmr,
+             delta = EXCLUDED.delta,
+             match_id = EXCLUDED.match_id,
+             rd = EXCLUDED.rd,
+             last_rated_at = EXCLUDED.last_rated_at`,
+          [accountId, newRating, delta, row.match_id, newRd, now],
+        );
+      }
 
-      // Update hero ranking alongside player ranking for ranked matches
+      // Update hero ranking for non-turbo matches (ranked and unranked)
       const heroId = heroIdBySlot.get(p.player_slot);
       if (heroId) {
         const existing = heroMap.get(`${accountId}:${heroId}`);

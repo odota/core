@@ -510,6 +510,7 @@ CREATE TABLE IF NOT EXISTS rating_queue(
   match_id bigint,
   radiant_win boolean,
   game_mode int,
+  lobby_type int,
   players jsonb
 );
 
