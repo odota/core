@@ -40,6 +40,11 @@ const unlimitedPaths = [
   "/api", // OpenAPI spec
   "/api/metadata", // User metadata
 ];
+// Express routing is case-insensitive, so path checks must be too, otherwise
+// a differently-cased path reaches the same handler but is treated differently
+function isUnlimitedPath(path: string) {
+  return unlimitedPaths.includes(path.toLowerCase());
+}
 
 // PASSPORT config
 passport.serializeUser((user, done) => {
@@ -88,7 +93,7 @@ const onResFinish = async (
     res.statusCode !== 500 &&
     res.statusCode !== 429 &&
     res.statusCode !== 404 &&
-    !unlimitedPaths.includes(req.originalUrl.split("?")[0]) &&
+    !isUnlimitedPath(req.originalUrl.split("?")[0]) &&
     elapsed < 15000
   ) {
     if (res.locals.isAPIRequest) {
@@ -265,7 +270,10 @@ app.use((req, res, next) => {
     req.header("Origin") !== config.UI_HOST
   ) {
     // Make an exception for replay parse request
-    if (req.method === "POST" && req.originalUrl.startsWith("/api/request/")) {
+    if (
+      req.method === "POST" &&
+      req.originalUrl.toLowerCase().startsWith("/api/request/")
+    ) {
       return next();
     }
     return res.status(403).json({ error: "Invalid Origin header" });
@@ -464,9 +472,16 @@ app.use("/keys", keys);
 app.use(async (req, res, next) => {
   const timeStart = Date.now();
   res.once("finish", () => onResFinish(req, res, timeStart));
-  const apiKey =
-    req.headers.authorization?.replace("Bearer ", "") ||
-    (req.query.api_key ? String(req.query.api_key) : "");
+  // The auth scheme is case-insensitive, and API keys are UUIDs (hex digits
+  // and hyphens), which Postgres compares case-insensitively but the Redis
+  // rate-limit buckets below do not. Normalize to lowercase canonical form
+  // so the same key cannot get a separate (increased-limit) bucket per casing.
+  const apiKey = (
+    req.headers.authorization?.replace(/^Bearer\s+/i, "") ||
+    (req.query.api_key ? String(req.query.api_key) : "")
+  )
+    .trim()
+    .toLowerCase();
   if (
     apiKey &&
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -496,7 +511,10 @@ app.use(async (req, res, next) => {
     }
     res.locals.isAPIRequest = true;
   }
-  const ip = req.headers['cf-connecting-ip'] || req.ip;
+  // Lowercase so IPv6 hex casing cannot split the per-IP rate-limit bucket
+  const ip = String(
+    req.headers["cf-connecting-ip"] || req.ip || "",
+  ).toLowerCase();
   let rateLimit: number | string = "";
   if (res.locals.isAPIRequest) {
     res.locals.usageIdentifier = apiKey;
@@ -507,17 +525,21 @@ app.use(async (req, res, next) => {
   }
   if (
     config.ENABLE_API_LIMIT &&
-    !unlimitedPaths.includes(req.originalUrl.split("?")[0])
+    !isUnlimitedPath(req.originalUrl.split("?")[0])
   ) {
     let rateCost = 1;
     // NOTE: req.route is not set yet in app-level middleware (routing happens later in the /api router),
-    // so match on the method and path instead
-    if (req.method === "POST" && /^\/api\/request\/[^/]+\/?$/.test(req.path)) {
+    // so match on the method and path instead. Express routing is
+    // case-insensitive, so match on the lowercased path too, otherwise
+    // e.g. POST /API/REQUEST/123 or /Api/Explorer would reach the handler
+    // while dodging the increased (10x) rate-limit cost below.
+    const lowerPath = req.path.toLowerCase();
+    if (req.method === "POST" && /^\/api\/request\/[^/]+\/?$/.test(lowerPath)) {
       rateCost = 10;
     }
     // Explorer queries can occupy one of the few explorer connections for up
     // to 15 seconds, so count them as more than a cheap cached request
-    if (req.path === "/api/explorer" || req.path === "/api/explorer/") {
+    if (lowerPath === "/api/explorer" || lowerPath === "/api/explorer/") {
       rateCost = 10;
     }
     const command = redis.multi();
