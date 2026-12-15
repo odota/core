@@ -18,7 +18,8 @@ import redis, {
   redisCountHash,
 } from "./store/redis.ts";
 import config from "../config.ts";
-import stripe from "./store/stripe.ts";
+import stripe, { SUBSCRIBER_PRICE_ID } from "./store/stripe.ts";
+import { verifyCheckoutSession } from "./util/stripeCheckout.ts";
 import { buildStatus } from "./util/buildStatus.ts";
 import {
   getEndOfDay,
@@ -397,22 +398,23 @@ app.get("/logout", (req, res) => {
 app.use(express.json());
 
 app.post("/subCheckout", async (req, res, next) => {
+  if (!req.user?.account_id) {
+    return res.status(403).json({ error: "Authentication required" });
+  }
+  const accountId = String(req.user.account_id);
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
-    client_reference_id: String(req.user?.account_id ?? ""),
+    client_reference_id: accountId,
     line_items: [
       {
-        price:
-          process.env.NODE_ENV === "development"
-            ? "price_1LE6FHCHN72mG1oK4E4NdERI"
-            : "price_1LE5NqCHN72mG1oKg2Y9pqXb",
+        price: SUBSCRIBER_PRICE_ID,
         quantity: 1,
       },
     ],
     subscription_data: {
       metadata: {
-        account_id: req.user?.account_id ?? "",
-      }
+        account_id: accountId,
+      },
     },
     success_url: `${config.ROOT_URL}/subSuccess?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${config.UI_HOST}/subscribe`,
@@ -422,7 +424,7 @@ app.post("/subCheckout", async (req, res, next) => {
 });
 
 app.get("/subSuccess", async (req, res, next) => {
-  if (!req.query.session_id) {
+  if (typeof req.query.session_id !== "string" || !req.query.session_id) {
     return res.status(400).json({ error: "no session ID" });
   }
   if (!req.user?.account_id) {
@@ -430,14 +432,22 @@ app.get("/subSuccess", async (req, res, next) => {
   }
   // look up the checkout session id: https://stripe.com/docs/payments/checkout/custom-success-page
   const session = await stripe.checkout.sessions.retrieve(
-    req.query.session_id as string,
+    req.query.session_id,
+    { expand: ["subscription"] },
   );
+  const verification = verifyCheckoutSession(session, {
+    accountId: req.user.account_id,
+    expectedPriceId: SUBSCRIBER_PRICE_ID,
+  });
+  if (!verification.ok) {
+    return res.status(verification.status).json({ error: verification.error });
+  }
   const accountId = Number(req.user.account_id);
   // associate the customer id with the steam account ID (req.user.account_id)
   // NOTE: This may not be hit if the customer loses connection. Either integrate with Stripe webhooks or rely on syncSubs to reconcile
   await db.query(
     "INSERT INTO subscriber(account_id, customer_id, status) VALUES ($1, $2, $3) ON CONFLICT(account_id) DO UPDATE SET account_id = EXCLUDED.account_id, customer_id = EXCLUDED.customer_id, status = EXCLUDED.status",
-    [accountId, session.customer, "active"],
+    [accountId, verification.customerId, "active"],
   );
   // Send the user back to the subscribe page
   return res.redirect(`${config.UI_HOST}/subscribe`);

@@ -2,7 +2,7 @@
 import type Stripe from "stripe";
 import { withTransaction } from "./store/db.ts";
 import { runInLoop } from "./store/queue.ts";
-import stripe from "./store/stripe.ts";
+import stripe, { SUBSCRIBER_PRICE_ID } from "./store/stripe.ts";
 
 await runInLoop(async function doSyncSubs() {
   // Get list of current subscribers
@@ -10,7 +10,7 @@ await runInLoop(async function doSyncSubs() {
   for await (const sub of stripe.subscriptions.list({
     limit: 100,
     status: "active",
-    price: "price_1LE5NqCHN72mG1oKg2Y9pqXb",
+    price: SUBSCRIBER_PRICE_ID,
   })) {
     result.push(sub);
   }

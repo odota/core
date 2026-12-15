@@ -4,7 +4,7 @@ import db from "../store/db.ts";
 import config from "../../config.ts";
 import { redisCount } from "../store/redis.ts";
 import { getEndOfMonth, getStartOfMonth } from "../util/time.ts";
-import type Stripe from "stripe";
+import { verifyCheckoutSession } from "../util/stripeCheckout.ts";
 
 const stripeAPIPlan = config.STRIPE_API_PLAN;
 const keys = express.Router();
@@ -212,7 +212,7 @@ keys.post("/checkout", async (req, res, next) => {
  * pair instead of a subscriber row.
  */
 keys.get("/success", async (req, res, next) => {
-  if (!req.query.session_id) {
+  if (typeof req.query.session_id !== "string" || !req.query.session_id) {
     return res.status(400).json({ error: "no session ID" });
   }
   if (!req.user?.account_id) {
@@ -220,32 +220,44 @@ keys.get("/success", async (req, res, next) => {
   }
   // look up the checkout session id: https://stripe.com/docs/payments/checkout/custom-success-page
   const session = await stripe.checkout.sessions.retrieve(
-    req.query.session_id as string,
+    req.query.session_id,
     { expand: ["subscription"] },
   );
-  const subscription = session.subscription as Stripe.Subscription;
-  const apiKey = crypto.randomUUID();
-  // Store the generated key on the subscription for reference/debugging
-  await stripe.subscriptions.update(subscription.id, {
-    metadata: { apiKey },
+  const verification = verifyCheckoutSession(session, {
+    accountId: req.user.account_id,
+    expectedPriceId: stripeAPIPlan,
   });
-  await db.query(
+  if (!verification.ok) {
+    return res.status(verification.status).json({ error: verification.error });
+  }
+  const { customerId, subscription } = verification;
+  const { keyRecord, allKeyRecords } = res.locals;
+  const existingForSub = allKeyRecords.find(
+    (row: any) => row.subscription_id === subscription.id,
+  );
+  if (existingForSub) {
+    // Idempotent: already provisioned for this subscription, do not rotate api_key
+    return res.redirect(`${config.UI_HOST}/api-keys`);
+  }
+  if (hasActiveKey(keyRecord)) {
+    return res.status(409).json({ error: "Active key already exists" });
+  }
+  const apiKey = crypto.randomUUID();
+  const { rows } = await db.query(
     `
           INSERT INTO api_keys (account_id, api_key, customer_id, subscription_id)
           VALUES ($1, $2, $3, $4)
-          ON CONFLICT (account_id, subscription_id) DO UPDATE SET
-          api_key = $5, customer_id = $6, subscription_id = $7
+          ON CONFLICT (account_id, subscription_id) DO NOTHING
+          RETURNING api_key
         `,
-    [
-      req.user.account_id,
-      apiKey,
-      session.customer,
-      subscription?.id,
-      apiKey,
-      session.customer,
-      subscription?.id,
-    ],
+    [req.user.account_id, apiKey, customerId, subscription.id],
   );
+  if (rows.length > 0) {
+    // Store the generated key on the subscription for reference/debugging
+    await stripe.subscriptions.update(subscription.id, {
+      metadata: { apiKey },
+    });
+  }
   // Send the user back to the API key management page
   return res.redirect(`${config.UI_HOST}/api-keys`);
 });
