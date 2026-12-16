@@ -27,7 +27,7 @@ function generatePercentiles(arr: string[]) {
   return result;
 }
 
-export async function buildStatus(isAdmin: boolean) {
+export async function buildStatus() {
   const [idReqs, ipReqs, idSuccess, ipSuccess] = await Promise.all([
     getRedisCountDayHash("retrieverSteamIDs"),
     getRedisCountDayHash("retrieverIPs"),
@@ -191,14 +191,11 @@ export async function buildStatus(isAdmin: boolean) {
       return Object.fromEntries(sorted);
     },
     relTuples: async () => {
-      if (isAdmin) {
-        const { rows } = await db.query(
-          `select relname, reltuples::bigint from pg_class WHERE relname NOT LIKE '%_pkey' AND relname NOT LIKE '%_idx' AND relname NOT LIKE '%_idx_gin' AND relname NOT LIKE '%_index' order by reltuples desc`,
-        );
-        const result: any[] = rows.map((r: any) => [r.relname, r.reltuples]);
-        return Object.fromEntries(result);
-      }
-      return {};
+      const { rows } = await db.query(
+        `select relname, reltuples::bigint from pg_class WHERE relname NOT LIKE '%_pkey' AND relname NOT LIKE '%_idx' AND relname NOT LIKE '%_idx_gin' AND relname NOT LIKE '%_index' order by reltuples desc`,
+      );
+      const result: any[] = rows.map((r: any) => [r.relname, r.reltuples]);
+      return Object.fromEntries(result);
     },
     api_status: async () => {
       const result = await getRedisCountDayHash("api_status");
@@ -230,85 +227,71 @@ export async function buildStatus(isAdmin: boolean) {
       return Object.fromEntries(sorted);
     },
     retrieverCounts: async () => {
-      if (isAdmin) {
-        const numRetrieverData = await redis.scard("retrieverDataSet");
-        return {
-          countReqs: ips.map((e) => e.reqs).reduce((a, b) => a + b, 0),
-          countSuccess: ips.map((e) => e.success).reduce((a, b) => a + b, 0),
-          numIps: ips.length,
-          numSteamIds: steamids.length,
-          numRetrieverData,
-        };
-      }
-      return {} as Record<string, number>;
+      const numRetrieverData = await redis.scard("retrieverDataSet");
+      return {
+        countReqs: ips.map((e) => e.reqs).reduce((a, b) => a + b, 0),
+        countSuccess: ips.map((e) => e.success).reduce((a, b) => a + b, 0),
+        numIps: ips.length,
+        numSteamIds: steamids.length,
+        numRetrieverData,
+      };
     },
     retrieverRegistry: async () => {
-      let result = new Map<string, Metric>();
-      if (isAdmin) {
-        const registryKeys = await redis.zrange("registry:retriever", 0, -1);
-        const rows = await Promise.all(
-          registryKeys.map(async (k) => {
-            let json;
-            try {
-              const resp = await fetch("http://" + k, {
-                signal: AbortSignal.timeout(1000),
-              });
-              if (!resp.ok) {
-                throw new Error(`${resp.status}`);
-              }
-              json = await resp.json();
-            } catch (e: any) {
-              console.log(k, e.message);
+      const registryKeys = await redis.zrange("registry:retriever", 0, -1);
+      const rows = await Promise.all(
+        registryKeys.map(async (k) => {
+          let json;
+          try {
+            const resp = await fetch("http://" + k, {
+              signal: AbortSignal.timeout(1000),
+            });
+            if (!resp.ok) {
+              throw new Error(`${resp.status}`);
             }
-            const found = ips.find((ip) => ip.key === k);
-            return {
-              key: k,
-              metric: found?.success,
-              limit: found?.reqs,
-              ...json,
-            };
-          }),
-        );
-        result = new Map(rows.map((r) => [r.key, r]));
-      }
+            json = await resp.json();
+          } catch (e: any) {
+            console.log(k, e.message);
+          }
+          const found = ips.find((ip) => ip.key === k);
+          return {
+            key: k,
+            metric: found?.success,
+            limit: found?.reqs,
+            ...json,
+          };
+        }),
+      );
+      const result = new Map(rows.map((r) => [r.key, r]));
       return Object.fromEntries(result);
     },
     retrieverIPs: async () => {
-      let result = new Map<string, Metric>();
-      if (isAdmin) {
-        result = new Map(
-          ips.map((ip) => [
-            ip.key,
-            {
-              metric: ip.success,
-              limit: ip.reqs,
-            },
-          ]),
-        );
-      }
+      const result = new Map(
+        ips.map((ip) => [
+          ip.key,
+          {
+            metric: ip.success,
+            limit: ip.reqs,
+          },
+        ]),
+      );
       return Object.fromEntries(result);
     },
     retrieverSteamIDs: async () => {
-      let result = new Map<string, Metric>();
-      if (isAdmin) {
-        result = new Map(
-          steamids.map((steamid) => [
-            steamid.key,
-            {
-              metric: steamid.success,
-              limit: steamid.reqs,
-            },
-          ]),
-        );
-      }
+      const result = new Map(
+        steamids.map((steamid) => [
+          steamid.key,
+          {
+            metric: steamid.success,
+            limit: steamid.reqs,
+          },
+        ]),
+      );
       return Object.fromEntries(result);
     },
     apiMetrics: async () => {
-      let result = new Map<string, number>();
-      if (isAdmin) {
-        const [startTime, endTime] = getMonthRange();
-        const { rows } = await db.query(
-          `
+      const [startTime, endTime] = getMonthRange();
+      const { rows } = await db.query(
+        `
     SELECT
         account_id,
         ARRAY_AGG(DISTINCT api_key) as api_keys,
@@ -328,12 +311,11 @@ export async function buildStatus(isAdmin: boolean) {
     GROUP BY account_id
     ORDER BY usage_count DESC
     `,
-          [startTime, endTime],
-        );
-        result = new Map(
-          rows.map((r: any) => [`id_${r.account_id}`, Number(r.usage_count)]),
-        );
-      }
+        [startTime, endTime],
+      );
+      const result = new Map(
+        rows.map((r: any) => [`id_${r.account_id}`, Number(r.usage_count)]),
+      );
       return Object.fromEntries(result);
     },
     game_mode: async () => {

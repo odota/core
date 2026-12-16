@@ -367,7 +367,10 @@ app.get("/status", async (req, res, next) => {
   const isAdmin = Boolean(
     req.user && admins.includes(Number(req.user.account_id)),
   );
-  const status = await buildStatus(isAdmin);
+  if (!isAdmin) {
+    return res.status(403).json({ error: "Admin access required" });
+  }
+  const status = await buildStatus();
   return res.json(status);
 });
 

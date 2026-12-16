@@ -401,6 +401,22 @@ suite(styleText("blue", "API MANAGEMENT"), async () => {
   // });
 });
 
+suite(styleText("blue", "STATUS"), async () => {
+  test("should get 403 when not logged in", async () => {
+    const res = await supertest(app).get("/status");
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.error, "Admin access required");
+    assert.equal(res.body.counts, undefined);
+  });
+
+  test("should get 403 when logged in as non-admin", async () => {
+    const res = await supertest(app).get("/status?loggedin=1");
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.error, "Admin access required");
+    assert.equal(res.body.counts, undefined);
+  });
+});
+
 suite("TESTS", async () => {
   test("swagger schema should be valid", async () => {
     // We stringify and immediately parse the object in order to remove the route() and func() properties, which aren't a part of the OpenAPI spec
