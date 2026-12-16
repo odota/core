@@ -1476,6 +1476,7 @@ You can use the API without a key, but registering for a key allows increased ra
           let numAttempts = 1;
           let delayMs = 0;
           if (req.query.api_key) {
+            // API key requests have higher priority than default requests
             priority = PRIORITY.REQUEST_API_KEY;
             redisCount("request_api_key");
           }
