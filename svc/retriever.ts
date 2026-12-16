@@ -6,9 +6,12 @@
 import SteamUser from "steam-user-odota";
 import { createServer } from "node:http";
 import os from "node:os";
-import { gzipSync } from "node:zlib";
+import { gzip as gzipCb } from "node:zlib";
+import { promisify } from "node:util";
 import config from "../config.ts";
 import ProtoBuf from "protobufjs";
+
+const gzip = promisify(gzipCb);
 
 const clientMap = new Map<string, SteamUser>();
 const matchAttempts = new Map<string, number>();
@@ -182,7 +185,7 @@ const server = createServer(async (req, res) => {
               match_id: Number(matchId),
             }).finish(),
           ),
-          (appid, msgType, payload) => {
+          async (appid, msgType, payload) => {
             clearTimeout(timeout);
             // Check if we already sent the response to avoid double-sending on slow requests
             if (!res.headersSent) {
@@ -223,8 +226,17 @@ const server = createServer(async (req, res) => {
               // Reset on success
               matchAttempts.delete(rKey);
               // Compress and send
-              res.setHeader("Content-Encoding", "gzip");
-              res.end(gzipSync(JSON.stringify(matchData)));
+              try {
+                const compressed = await gzip(JSON.stringify(matchData));
+                res.setHeader("Content-Encoding", "gzip");
+                res.end(compressed);
+              } catch (e) {
+                console.log(e);
+                if (!res.headersSent) {
+                  res.statusCode = 500;
+                  res.end("error");
+                }
+              }
             }
           },
         );
@@ -236,15 +248,24 @@ const server = createServer(async (req, res) => {
         aliasRequests += 1;
         client.getAliases(
           url.pathname.split("/")[2]?.split(","),
-          (err, aliases) => {
+          async (err, aliases) => {
             if (err) {
               res.statusCode = 500;
               res.end(err.message || err);
               return;
             }
             aliasSuccesses += 1;
-            res.setHeader("Content-Encoding", "gzip");
-            res.end(gzipSync(JSON.stringify(aliases)));
+            try {
+              const compressed = await gzip(JSON.stringify(aliases));
+              res.setHeader("Content-Encoding", "gzip");
+              res.end(compressed);
+            } catch (e) {
+              console.log(e);
+              if (!res.headersSent) {
+                res.statusCode = 500;
+                res.end("error");
+              }
+            }
           },
         );
       } else {

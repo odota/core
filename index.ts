@@ -40,7 +40,7 @@ if (process.env.ROLE) {
     () => {
       execSync("pm2 flush");
     },
-    12 * 60 * 60 * 1000,
+    6 * 60 * 60 * 1000,
   );
 } else {
   console.log("starting web");

@@ -1,11 +1,14 @@
 import ProtoBuf from "protobufjs";
 import { spawn } from "node:child_process";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdDecompress as zstdDecompressCb } from "node:zlib";
+import { promisify } from "node:util";
 import { buildReplayUrl } from "../util/utility.ts";
 import { MatchFetcherBase } from "./MatchFetcherBase.ts";
 import { GcdataFetcher } from "./GcdataFetcher.ts";
 import { redisCount } from "../store/redis.ts";
 import { buffer } from "node:stream/consumers";
+
+const zstdDecompress = promisify(zstdDecompressCb);
 
 const gcFetcher = new GcdataFetcher();
 
@@ -55,7 +58,7 @@ export class MetaFetcher extends MatchFetcherBase<Record<string, any>> {
     let outBuf: Buffer;
     try {
       if (isZstd) {
-        outBuf = zstdDecompressSync(bzIn);
+        outBuf = await zstdDecompress(bzIn);
       } else if (isBzip2) {
         const bz = spawn(`bunzip2`);
         bz.stdin.on("error", () => {});
