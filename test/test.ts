@@ -21,7 +21,12 @@ import db, { upsertPlayer } from "../svc/store/db.ts";
 import clickhouse from "../svc/store/clickhouse.ts";
 import { suite, test, before, beforeEach, after } from "node:test";
 import { S3Client } from "@bradenmacdonald/s3-lite-client";
-import { averageMedal, styleText, wilsonScore } from "../svc/util/utility.ts";
+import {
+  averageMedal,
+  isEvent,
+  styleText,
+  wilsonScore,
+} from "../svc/util/utility.ts";
 import { addReliableJob } from "../svc/store/queue.ts";
 import { computeMatchData } from "../svc/util/compute.ts";
 
@@ -206,6 +211,15 @@ suite(styleText("blue", "ACTIONS PER MINUTE"), async () => {
     } as unknown as ParsedPlayerMatch;
     computeMatchData(pm);
     assert.equal(pm.actions_per_min, 21);
+  });
+});
+
+suite(styleText("blue", "EVENT MATCHES"), async () => {
+  test("isEvent detects event game modes and lobby types", () => {
+    assert.equal(isEvent({ game_mode: 19, lobby_type: 0 }), true);
+    assert.equal(isEvent({ game_mode: 1, lobby_type: 12 }), true);
+    assert.equal(isEvent({ game_mode: 19, lobby_type: 12 }), true);
+    assert.equal(isEvent({ game_mode: 22, lobby_type: 7 }), false);
   });
 });
 

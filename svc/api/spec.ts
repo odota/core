@@ -17,6 +17,7 @@ import { getStartOfBlockMinutes } from "../util/time.ts";
 import {
   getAvatarFull,
   getAvatarMedium,
+  isEvent,
   queryParamToArray,
   wilsonScore,
 } from "../util/utility.ts";
@@ -1467,6 +1468,11 @@ You can use the API without a key, but registering for a key allows increased ra
           let apiMatch = await apiFetcher.getData(Number(matchId));
           if (!apiMatch) {
             return res.status(400).json({ error: "match ID not found" });
+          }
+          if (isEvent(apiMatch)) {
+            return res
+              .status(400)
+              .json({ error: "event match cannot be parsed" });
           }
 
           // Count this request

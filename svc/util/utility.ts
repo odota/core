@@ -384,6 +384,11 @@ export function isTurbo(match: { game_mode: number }) {
   return match.game_mode === 23;
 }
 
+export function isEvent(match: { game_mode: number; lobby_type: number }) {
+  // game_mode 19 = game_mode_event, lobby_type 12 = lobby_type_event
+  return match.game_mode === 19 || match.lobby_type === 12;
+}
+
 export function isRanked(match: { lobby_type: number }) {
   return match.lobby_type === 7;
 }
