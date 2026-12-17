@@ -1469,7 +1469,7 @@ You can use the API without a key, but registering for a key allows increased ra
           if (!apiMatch) {
             return res.status(400).json({ error: "match ID not found" });
           }
-          if (isEvent(apiMatch)) {
+          if (isEvent(apiMatch) && !res.locals.isAPIRequest) {
             return res
               .status(400)
               .json({ error: "event match cannot be parsed" });
@@ -1481,7 +1481,7 @@ You can use the API without a key, but registering for a key allows increased ra
           let priority = PRIORITY.REQUEST_DEFAULT;
           let numAttempts = 1;
           let delayMs = 0;
-          if (req.query.api_key) {
+          if (res.locals.isAPIRequest) {
             // API key requests have higher priority than default requests
             priority = PRIORITY.REQUEST_API_KEY;
             redisCount("request_api_key");
