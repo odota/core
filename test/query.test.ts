@@ -15,10 +15,14 @@ import {
   runNaturalLanguageQuery,
   QueryExecutionError,
 } from "../svc/util/explorer.ts";
-import { READONLY_TABLES, buildExplorerSystemPrompt } from "../svc/util/explorerSchema.ts";
+import {
+  READONLY_TABLES,
+  READONLY_SCHEMA_DDL,
+  buildExplorerSystemPrompt,
+} from "../svc/util/explorerSchema.ts";
 
 suite("explorerSchema", () => {
-  test("lists exactly the 12 tables granted to readonly", () => {
+  test("reads the 12 readonly tables and their DDL from sql/create_tables.sql", () => {
     const expected = [
       "matches",
       "player_matches",
@@ -36,9 +40,26 @@ suite("explorerSchema", () => {
     assert.equal(READONLY_TABLES.size, expected.length);
     for (const t of expected) {
       assert.ok(READONLY_TABLES.has(t), `missing readonly table ${t}`);
+      assert.match(
+        READONLY_SCHEMA_DDL,
+        new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${t}\\b`, "i"),
+        `missing DDL for ${t}`,
+      );
     }
     assert.ok(!READONLY_TABLES.has("players"));
     assert.ok(!READONLY_TABLES.has("api_keys"));
+    assert.doesNotMatch(
+      READONLY_SCHEMA_DDL,
+      /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?api_keys\b/i,
+    );
+    assert.doesNotMatch(
+      READONLY_SCHEMA_DDL,
+      /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?players\b/i,
+    );
+    assert.doesNotMatch(
+      READONLY_SCHEMA_DDL,
+      /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?subscriptions\b/i,
+    );
   });
 
   test("system prompt embeds current UTC timestamp", () => {
