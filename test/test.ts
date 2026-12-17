@@ -624,7 +624,11 @@ suite(styleText("blue", "API ROUTES"), async () => {
     });
     for (let t of tests) {
       const [path, verb, replacedPath] = t;
-      if (path.indexOf("/explorer") === 0 || path.indexOf("/request") === 0) {
+      if (
+        path.indexOf("/explorer") === 0 ||
+        path.indexOf("/query") === 0 ||
+        path.indexOf("/request") === 0
+      ) {
         continue;
       }
       await test(

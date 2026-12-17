@@ -94,14 +94,26 @@ import TeamPlayersResponse from "./responses/TeamPlayersResponse.ts";
 import { PRIORITY } from "../util/priority.ts";
 import { matchupToString } from "../util/matchups.ts";
 import { apiFetcher } from "../fetcher/allFetchers.ts";
-import { ExplorerBusyError, runExplorerQuery } from "../util/explorer.ts";
+import {
+  ExplorerBusyError,
+  QueryExecutionError,
+  runExplorerQuery,
+  runNaturalLanguageQuery,
+} from "../util/explorer.ts";
+import {
+  LlmNotConfiguredError,
+  LlmTimeoutError,
+  LlmUnavailableError,
+  UnanswerableQuestionError,
+} from "../util/explorerLlm.ts";
 
 const admins = config.ADMIN_ACCOUNT_IDS.split(",").map((e) => Number(e));
 
-// Each explorer query opens its own connection with these settings
+// Each explorer/query request opens its own connection with these settings
 const explorerConfig = {
   connectionString: config.READONLY_POSTGRES_URL,
   application_name: `odota-${config.APP_NAME || "unknown"}-explorer`,
+  options: "-c default_transaction_read_only=on",
   statement_timeout: 15000,
   query_timeout: 15000,
   lock_timeout: 15000,
@@ -1086,7 +1098,8 @@ You can use the API without a key, but registering for a key allows increased ra
         operationId: generateOperationId("get", "/explorer"),
         summary: "GET /explorer",
         description:
-          "Submit arbitrary SQL queries to the database. This call counts as 10 calls for rate limit (but not billing) purposes.",
+          "Deprecated: use POST /query for natural language queries about pro matches. Submit arbitrary SQL queries to the database. This call counts as 10 calls for rate limit (but not billing) purposes.",
+        deprecated: true,
         tags: ["explorer"],
         parameters: [
           {
@@ -1114,6 +1127,10 @@ You can use the API without a key, but registering for a key allows increased ra
         },
         route: () => "/explorer",
         func: async (req, res) => {
+          res.set({
+            Deprecation: "true",
+            Link: '</api/query>; rel="successor-version"',
+          });
           const input = req.query.sql;
           if (typeof input !== "string") {
             return res.status(400).json({ error: "sql is not a string" });
@@ -1143,6 +1160,150 @@ You can use the API without a key, but registering for a key allows increased ra
             return res
               .status(500)
               .json({ err: "explorer query failed", rows: [] });
+          }
+        },
+      },
+    },
+    "/query": {
+      post: {
+        operationId: generateOperationId("post", "/query"),
+        summary: "POST /query",
+        description:
+          "Ask a natural language question about Dota 2 pro matches and receive structured data. Uses an LLM to generate a read-only PostgreSQL query restricted to the tables permitted by the readonly database role. This call counts as 10 calls for rate limit (but not billing) purposes.",
+        tags: ["explorer"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["question"],
+                properties: {
+                  question: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 500,
+                    description:
+                      "Natural language question about Dota 2 pro matches.",
+                  },
+                  maxRows: {
+                    type: "integer",
+                    minimum: 1,
+                    description:
+                      "Optional maximum number of rows to return (capped by server configuration).",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Success",
+            content: {
+              "application/json; charset=utf-8": {
+                schema: {
+                  title: "QueryResponse",
+                  type: "object",
+                  properties: {
+                    question: { type: "string" },
+                    sql: { type: "string" },
+                    explanation: { type: "string" },
+                    rows: { type: "array", items: { type: "object" } },
+                    fields: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                          dataTypeID: { type: "integer" },
+                        },
+                      },
+                    },
+                    rowCount: { type: "integer" },
+                    cached: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+        },
+        route: () => "/query",
+        func: async (req, res) => {
+          const rawQuestion = req.body?.question;
+          if (typeof rawQuestion !== "string") {
+            return res
+              .status(400)
+              .json({ error: "question must be a string" });
+          }
+          const question = rawQuestion.trim();
+          if (question.length < 3 || question.length > 500) {
+            return res.status(400).json({
+              error: "question must be between 3 and 500 characters",
+            });
+          }
+
+          const configuredMaxRows = Math.max(
+            1,
+            Number(config.QUERY_MAX_ROWS) || 500,
+          );
+          let maxRows = Math.min(100, configuredMaxRows);
+          if (req.body?.maxRows !== undefined) {
+            const parsedMax = Number(req.body.maxRows);
+            if (!Number.isInteger(parsedMax) || parsedMax < 1) {
+              return res
+                .status(400)
+                .json({ error: "maxRows must be a positive integer" });
+            }
+            maxRows = Math.min(parsedMax, configuredMaxRows);
+          }
+
+          try {
+            const result = await runNaturalLanguageQuery({
+              question,
+              maxRows,
+              pgConfig: explorerConfig,
+              llmConfig: {
+                apiUrl: config.QUERY_LLM_API_URL,
+                apiKey: config.QUERY_LLM_API_KEY,
+                model: config.QUERY_LLM_MODEL,
+                timeoutMs: Number(config.QUERY_LLM_TIMEOUT_MS) || 10000,
+              },
+              maxConcurrent: Number(config.EXPLORER_MAX_CONCURRENT) || 2,
+              sqlCacheSeconds: Number(config.QUERY_SQL_CACHE_SECONDS) || 0,
+              resultCacheSeconds:
+                Number(config.QUERY_RESULT_CACHE_SECONDS) || 0,
+              cache: redis,
+              onMetric: redisCount,
+            });
+            return res.json(result);
+          } catch (e: any) {
+            if (e instanceof LlmNotConfiguredError) {
+              return res.status(503).json({ error: e.message });
+            }
+            if (e instanceof LlmTimeoutError) {
+              return res.status(504).json({ error: e.message });
+            }
+            if (e instanceof LlmUnavailableError) {
+              console.error("[QUERY] LLM error: %s", e.message);
+              return res
+                .status(503)
+                .json({ error: "query service temporarily unavailable" });
+            }
+            if (e instanceof UnanswerableQuestionError) {
+              return res.status(422).json({
+                error: "question cannot be answered",
+                reason: e.message,
+              });
+            }
+            if (e instanceof ExplorerBusyError) {
+              return res.status(503).json({ error: e.message });
+            }
+            if (e instanceof QueryExecutionError) {
+              return res.status(e.statusCode).json({ error: e.message });
+            }
+            console.error("[QUERY] %s", e);
+            return res.status(500).json({ error: "query failed" });
           }
         },
       },
