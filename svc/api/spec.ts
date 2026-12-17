@@ -1472,7 +1472,7 @@ You can use the API without a key, but registering for a key allows increased ra
           if (isEvent(apiMatch) && !res.locals.isAPIRequest) {
             return res
               .status(400)
-              .json({ error: "event match cannot be parsed" });
+              .json({ error: "API key required to parse event matches" });
           }
 
           // Count this request
