@@ -550,9 +550,15 @@ app.use(async (req, res, next) => {
     if (req.method === "POST" && /^\/api\/request\/[^/]+\/?$/.test(lowerPath)) {
       rateCost = 10;
     }
-    // Explorer queries can occupy one of the few explorer connections for up
-    // to 15 seconds, so count them as more than a cheap cached request
-    if (lowerPath === "/api/explorer" || lowerPath === "/api/explorer/") {
+    // Explorer and natural-language /query requests can occupy one of the few
+    // explorer connections for up to 15 seconds (and /query may call an LLM),
+    // so count them as more than a cheap cached request
+    const isQueryPath = lowerPath === "/api/query" || lowerPath === "/api/query/";
+    if (
+      lowerPath === "/api/explorer" ||
+      lowerPath === "/api/explorer/" ||
+      isQueryPath
+    ) {
       rateCost = 10;
     }
     const command = redis.multi();
@@ -594,6 +600,28 @@ app.use(async (req, res, next) => {
       return res.status(429).json({
         error: "daily api limit exceeded",
       });
+    }
+    // Dedicated daily cap for anonymous POST /api/query requests to bound LLM spend
+    const anonQueryLimit = Number(config.QUERY_ANON_DAILY_LIMIT);
+    if (
+      isQueryPath &&
+      req.method === "POST" &&
+      !res.locals.isAPIRequest &&
+      anonQueryLimit > 0
+    ) {
+      const qCmd = redis.multi();
+      qCmd
+        .hincrby("query_anon_daily_limit", res.locals.usageIdentifier, 1)
+        .expireat("query_anon_daily_limit", getEndOfDay());
+      const qResp = await qCmd.exec();
+      const qCount = Number(qResp?.[0]?.[1] ?? 0);
+      const qRem = anonQueryLimit - qCount;
+      res.set({ "X-Query-Limit-Remaining-Day": qRem });
+      if (qRem < 0) {
+        return res.status(429).json({
+          error: "daily query limit exceeded",
+        });
+      }
     }
   }
   return next();
