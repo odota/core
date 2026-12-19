@@ -36,7 +36,7 @@ WHERE database = 'yasp' AND active;
     );
     return {
       metric: Number(rows[0]?.size || 0),
-      limit: 3500000000000,
+      limit: 3600000000000,
     };
   },
   diskUsage: async () => {
