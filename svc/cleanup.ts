@@ -24,21 +24,11 @@ await runInLoop(
       "DELETE from insert_queue where match_seq_num < (select max(match_seq_num) - 100000 from insert_queue) AND processed = TRUE",
     );
     console.log(result.command, result.rowCount);
-    const logTables = await clickhouse.query<{
-      name: string;
-      create_table_query: string;
-    }>(
-      "SELECT name, create_table_query FROM system.tables WHERE database = 'system' AND name IN ('text_log', 'processors_profile_log', 'query_log')",
-      undefined,
-      "system",
-    );
-    for (const { name, create_table_query } of logTables) {
-      if (!create_table_query.includes("TTL event_time + toIntervalDay(1)")) {
-        await clickhouse.exec(
-          `ALTER TABLE system.${name} MODIFY TTL event_time + INTERVAL 1 DAY`,
-          "system",
-        );
-      }
+    for (const table of ["text_log", "processors_profile_log", "query_log"]) {
+      await clickhouse.exec(
+        `TRUNCATE TABLE IF EXISTS system.${table}`,
+        "system",
+      );
     }
   },
   1 * 60 * 60 * 1000,
