@@ -1298,7 +1298,7 @@ You can use the API without a key, but registering for a key allows increased ra
             name: "bracket",
             in: "query",
             description:
-              "Rank bracket from 1 (Herald) to 8 (Immortal) to benchmark against. Omit for matches of all ranks. Filtered benchmarks cover the last 7 days and report the bottom of a value bucket (10 for gold_per_min)",
+              "Rank bracket from 1 (Herald) to 8 (Immortal) to benchmark against. Omit for matches of all ranks. Filtered benchmarks cover the previous week and report the bottom of a value bucket (10 for gold_per_min)",
             required: false,
             schema: {
               type: "integer",

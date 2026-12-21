@@ -19,6 +19,7 @@ import { insertMatch } from "../svc/util/insert.ts";
 import { buildMatch, getPlayerBenchmarks } from "../svc/util/buildMatch.ts";
 import {
   addToBenchmarkBuckets,
+  BENCHMARK_BUCKET_MINUTES,
   getBenchmarkBucket,
   getBenchmarkBucketKey,
 } from "../svc/util/benchmarksUtil.ts";
@@ -221,46 +222,43 @@ suite(styleText("blue", "ACTIONS PER MINUTE"), async () => {
 });
 
 suite(styleText("blue", "BENCHMARK BUCKETS"), async () => {
-  // A hero id no test match uses
+  // Hero ids no test match uses
   const heroId = 999;
+  const newHeroId = 998;
+  const lastWeek = getStartOfBlockMinutes(BENCHMARK_BUCKET_MINUTES, -1);
   before(async () => {
-    // 400, 405, ... 895 gpm today, for bracket 5 alone and for bracket 5 cores
-    for (let i = 0; i < 100; i += 1) {
-      addToBenchmarkBuckets("gold_per_min", 400 + i * 5, heroId, 5, null);
-      addToBenchmarkBuckets("gold_per_min", 400 + i * 5, heroId, 5, "core");
-    }
     for (const role of [null, "core"]) {
-      // One 300 gpm match six days ago, still in the window
-      await redis.hincrby(
-        getBenchmarkBucketKey(
-          getStartOfBlockMinutes(60 * 24, -6),
-          "gold_per_min",
-          heroId,
-          5,
-          role,
-        ),
-        "30",
-        1,
+      const key = getBenchmarkBucketKey(
+        lastWeek,
+        "gold_per_min",
+        heroId,
+        5,
+        role,
       );
-      // Seven days ago is out of the window
-      await redis.hincrby(
-        getBenchmarkBucketKey(
-          getStartOfBlockMinutes(60 * 24, -7),
-          "gold_per_min",
-          heroId,
-          5,
-          role,
-        ),
-        "200",
-        5000,
-      );
+      // Last week: one 300 gpm match and 400, 405, ... 895
+      await redis.hincrby(key, "30", 1);
+      for (let i = 0; i < 100; i += 1) {
+        await redis.hincrby(
+          key,
+          String(getBenchmarkBucket("gold_per_min", 400 + i * 5)),
+          1,
+        );
+      }
+      // This week isn't read while last week has data
+      for (let i = 0; i < 50; i += 1) {
+        addToBenchmarkBuckets("gold_per_min", 2000, heroId, 5, role);
+      }
+    }
+    // A hero with only this week's matches
+    for (let i = 0; i < 10; i += 1) {
+      addToBenchmarkBuckets("gold_per_min", 300 + i * 10, newHeroId, 5, "core");
     }
   });
   test("buckets don't lose a step to float division", () => {
     assert.equal(getBenchmarkBucket("kills_per_min", 0.29), 29);
     assert.equal(getBenchmarkBucket("gold_per_min", 509), 50);
   });
-  test("filtered benchmarks read the last 7 days of buckets", async () => {
+  test("filtered benchmarks read last week's buckets", async () => {
     const res = await supertest(app).get(
       `/api/benchmarks?hero_id=${heroId}&bracket=5&role=core`,
     );
@@ -270,6 +268,14 @@ suite(styleText("blue", "BENCHMARK BUCKETS"), async () => {
     assert.equal(gpm.find((p: any) => p.percentile === 0.5).value, 640);
     assert.equal(gpm.find((p: any) => p.percentile === 0.99).value, 890);
     assert.equal(gpm.find((p: any) => p.percentile === 0.1).value, 440);
+  });
+  test("filtered benchmarks fall back to this week", async () => {
+    const res = await supertest(app).get(
+      `/api/benchmarks?hero_id=${newHeroId}&bracket=5&role=core`,
+    );
+    assert.equal(res.statusCode, 200);
+    const gpm = res.body.result.gold_per_min;
+    assert.equal(gpm.find((p: any) => p.percentile === 0.5).value, 350);
   });
   test("a filter with no matches returns null values", async () => {
     const res = await supertest(app).get(

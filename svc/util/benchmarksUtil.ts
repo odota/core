@@ -44,10 +44,10 @@ export const benchmarks: Record<
 };
 
 // The bracket and role benchmarks are counted per bucket of values instead of
-// keeping every match like the unfiltered sets do. One hash per day holds
-// bucket -> matches, so they can cover several days, which they need since a
-// hero in one bracket and role only gets a few matches an hour. Sizes keep
-// the usual range of each metric to about 100 buckets.
+// keeping every match like the unfiltered sets do. One hash per week holds
+// bucket -> matches, which is about the space one hour of sorted set members
+// takes, since a hero in one bracket and role only gets a few matches an
+// hour. Sizes keep the usual range of each metric to about 100 buckets.
 export const benchmarkBucketSizes: Record<string, number> = {
   gold_per_min: 10,
   xp_per_min: 20,
@@ -60,7 +60,7 @@ export const benchmarkBucketSizes: Record<string, number> = {
   hero_healing_per_min: 5,
   tower_damage: 250,
 };
-export const BENCHMARK_BUCKET_DAYS = 7;
+export const BENCHMARK_BUCKET_MINUTES = 60 * 24 * 7;
 
 export function getBenchmarkBucket(metric: string, value: number) {
   // The epsilon keeps 0.29 / 0.01 from landing in bucket 28
@@ -71,10 +71,10 @@ function getBucketValue(metric: string, bucket: number) {
   return Math.round(bucket * benchmarkBucketSizes[metric] * 1e6) / 1e6;
 }
 
-// Key slots are benchmark_buckets:<day>:<metric>:<hero>:<bracket>:<role>,
+// Key slots are benchmark_buckets:<week>:<metric>:<hero>:<bracket>:<role>,
 // empty for a filter not in use
 export function getBenchmarkBucketKey(
-  day: string,
+  week: string,
   metric: string,
   heroId: number | string,
   bracket: number | null,
@@ -82,7 +82,7 @@ export function getBenchmarkBucketKey(
 ) {
   return [
     "benchmark_buckets",
-    day,
+    week,
     metric,
     heroId,
     bracket ?? "",
@@ -90,26 +90,23 @@ export function getBenchmarkBucketKey(
   ].join(":");
 }
 
-// Keys for each day in the window, today included
+// Like the sorted sets, readers use the previous week and fall back to the
+// current one when it has no data
 export function getBenchmarkBucketKeys(
   metric: string,
   heroId: number | string,
   bracket: number | null,
   role: string | null,
 ) {
-  const keys: string[] = [];
-  for (let i = BENCHMARK_BUCKET_DAYS - 1; i >= 0; i -= 1) {
-    keys.push(
-      getBenchmarkBucketKey(
-        getStartOfBlockMinutes(60 * 24, -i),
-        metric,
-        heroId,
-        bracket,
-        role,
-      ),
-    );
-  }
-  return keys;
+  return [-1, 0].map((offset) =>
+    getBenchmarkBucketKey(
+      getStartOfBlockMinutes(BENCHMARK_BUCKET_MINUTES, offset),
+      metric,
+      heroId,
+      bracket,
+      role,
+    ),
+  ) as [prevKey: string, currKey: string];
 }
 
 export function addToBenchmarkBuckets(
@@ -120,33 +117,22 @@ export function addToBenchmarkBuckets(
   role: string | null,
 ) {
   const key = getBenchmarkBucketKey(
-    getStartOfBlockMinutes(60 * 24),
+    getStartOfBlockMinutes(BENCHMARK_BUCKET_MINUTES),
     metric,
     heroId,
     bracket,
     role,
   );
   redis.hincrby(key, String(getBenchmarkBucket(metric, value)), 1);
-  redis.expireat(
-    key,
-    getStartOfBlockMinutes(60 * 24, BENCHMARK_BUCKET_DAYS + 1),
-  );
+  // expire after the week it's read as the previous one
+  redis.expireat(key, getStartOfBlockMinutes(BENCHMARK_BUCKET_MINUTES, 2));
 }
 
-// Sums the daily hashes into [bucket, matches] pairs sorted by bucket
-export function mergeBenchmarkBuckets(
-  hashes: (Record<string, string> | null | undefined)[],
-) {
-  const merged = new Map<number, number>();
-  for (const hash of hashes) {
-    for (const [bucket, count] of Object.entries(hash ?? {})) {
-      merged.set(
-        Number(bucket),
-        (merged.get(Number(bucket)) ?? 0) + Number(count),
-      );
-    }
-  }
-  return [...merged.entries()].sort((a, b) => a[0] - b[0]);
+// [bucket, matches] pairs sorted by bucket
+export function getSortedBuckets(hash: Record<string, string> | null) {
+  return Object.entries(hash ?? {})
+    .map(([bucket, count]) => [Number(bucket), Number(count)])
+    .sort((a, b) => a[0] - b[0]) as [bucket: number, count: number][];
 }
 
 // Same position the sorted sets use (floor(total * percentile), from the

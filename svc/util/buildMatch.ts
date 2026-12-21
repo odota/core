@@ -10,10 +10,9 @@ import redis, { redisCount } from "../store/redis.ts";
 import db from "../store/db.ts";
 import {
   benchmarks,
-  BENCHMARK_BUCKET_DAYS,
   countBucketsAtOrBelow,
   getBenchmarkBucketKeys,
-  mergeBenchmarkBuckets,
+  getSortedBuckets,
 } from "./benchmarksUtil.ts";
 import * as allFetchers from "../fetcher/allFetchers.ts";
 import { getMatchBlob } from "./getMatchBlob.ts";
@@ -132,6 +131,8 @@ export async function getPlayerBenchmarks(
     hasRaw: boolean;
     key: string;
     card: number;
+    bucketKeys: [prevKey: string, currKey: string] | null;
+    bucketKey: string;
   };
 
   const results: Record<
@@ -171,9 +172,16 @@ export async function getPlayerBenchmarks(
         hasRaw,
         key: prevKey,
         card: 0,
+        bucketKeys: bracket
+          ? getBenchmarkBucketKeys(metric, p.hero_id, bracket, null)
+          : null,
+        bucketKey: "",
       });
       cardPipe.zcard(prevKey);
       cardPipe.zcard(currKey);
+      if (bracket) {
+        cardPipe.exists(entries[entries.length - 1].bucketKeys![0]);
+      }
     }
   }
 
@@ -181,10 +189,15 @@ export async function getPlayerBenchmarks(
   const countPipe = redis.pipeline();
   const countEntries: Entry[] = [];
 
+  const cardStride = bracket ? 3 : 2;
   for (let idx = 0; idx < entries.length; idx += 1) {
     const entry = entries[idx];
-    const prevCard = Number(cardRes?.[idx * 2]?.[1] ?? 0);
-    const currCard = Number(cardRes?.[idx * 2 + 1]?.[1] ?? 0);
+    const prevCard = Number(cardRes?.[idx * cardStride]?.[1] ?? 0);
+    const currCard = Number(cardRes?.[idx * cardStride + 1]?.[1] ?? 0);
+    if (entry.bucketKeys) {
+      const prevBuckets = Number(cardRes?.[idx * cardStride + 2]?.[1] ?? 0);
+      entry.bucketKey = entry.bucketKeys[prevBuckets ? 0 : 1];
+    }
     if (prevCard > 0) {
       entry.key = entry.prevKey;
       entry.card = prevCard;
@@ -196,17 +209,14 @@ export async function getPlayerBenchmarks(
       countEntries.push(entry);
       countPipe.zcount(entry.key, "0", entry.raw!);
       if (bracket) {
-        const hero = m.players[entry.playerIdx].hero_id;
-        getBenchmarkBucketKeys(entry.metric, hero, bracket, null).forEach(
-          (key) => countPipe.hgetall(key),
-        );
+        countPipe.hgetall(entry.bucketKey);
       }
     }
   }
 
   if (countEntries.length > 0) {
     const countRes = await countPipe.exec();
-    const stride = bracket ? 1 + BENCHMARK_BUCKET_DAYS : 1;
+    const stride = bracket ? 2 : 1;
     for (let idx = 0; idx < countEntries.length; idx += 1) {
       const entry = countEntries[idx];
       const base = idx * stride;
@@ -219,10 +229,8 @@ export async function getPlayerBenchmarks(
           : count / entry.card;
       results[entry.playerIdx][entry.metric].pct = pct;
       if (bracket) {
-        const buckets = mergeBenchmarkBuckets(
-          (countRes ?? [])
-            .slice(base + 1, base + stride)
-            .map(([, hash]) => hash as Record<string, string>),
+        const buckets = getSortedBuckets(
+          countRes?.[base + 1]?.[1] as Record<string, string>,
         );
         const { count: bracketCount, total: bracketTotal } =
           countBucketsAtOrBelow(entry.metric, buckets, Number(entry.raw));

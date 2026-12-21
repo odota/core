@@ -5,10 +5,9 @@ import db from "../store/db.ts";
 import redis from "../store/redis.ts";
 import {
   benchmarks,
-  BENCHMARK_BUCKET_DAYS,
   getBenchmarkBucketKeys,
   getBucketPercentileValue,
-  mergeBenchmarkBuckets,
+  getSortedBuckets,
 } from "./benchmarksUtil.ts";
 import type { Request } from "express";
 import {
@@ -130,23 +129,22 @@ export async function getHeroBenchmarks(
   const ret: AnyDict = {};
   const arr = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99];
   if (bracket || role) {
-    // Filtered benchmarks are daily bucket counts, see benchmarksUtil
+    // Filtered benchmarks are weekly bucket counts, see benchmarksUtil
     const metrics = Object.keys(benchmarks);
-    const pipe = redis.pipeline();
-    metrics.forEach((metric) => {
-      getBenchmarkBucketKeys(
-        metric,
-        heroId,
-        bracket ?? null,
-        role ?? null,
-      ).forEach((key) => pipe.hgetall(key));
-    });
-    const res = (await pipe.exec()) ?? [];
+    const keys = metrics.map((metric) =>
+      getBenchmarkBucketKeys(metric, heroId, bracket ?? null, role ?? null),
+    );
+    const existsPipe = redis.pipeline();
+    keys.forEach(([prevKey]) => existsPipe.exists(prevKey));
+    const exists = (await existsPipe.exec()) ?? [];
+    const hashPipe = redis.pipeline();
+    keys.forEach(([prevKey, currKey], i) =>
+      hashPipe.hgetall(exists[i]?.[1] ? prevKey : currKey),
+    );
+    const hashes = (await hashPipe.exec()) ?? [];
     metrics.forEach((metric, i) => {
-      const buckets = mergeBenchmarkBuckets(
-        res
-          .slice(i * BENCHMARK_BUCKET_DAYS, (i + 1) * BENCHMARK_BUCKET_DAYS)
-          .map(([, hash]) => hash as Record<string, string>),
+      const buckets = getSortedBuckets(
+        hashes[i]?.[1] as Record<string, string>,
       );
       ret[metric] = arr.map((percentile) => ({
         percentile,
