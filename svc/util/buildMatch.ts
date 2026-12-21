@@ -8,7 +8,13 @@ import {
 import { averageMedal, buildReplayUrl, isTurbo } from "./utility.ts";
 import redis, { redisCount } from "../store/redis.ts";
 import db from "../store/db.ts";
-import { benchmarks } from "./benchmarksUtil.ts";
+import {
+  benchmarks,
+  BENCHMARK_BUCKET_DAYS,
+  countBucketsAtOrBelow,
+  getBenchmarkBucketKeys,
+  mergeBenchmarkBuckets,
+} from "./benchmarksUtil.ts";
 import * as allFetchers from "../fetcher/allFetchers.ts";
 import { getMatchBlob } from "./getMatchBlob.ts";
 import { getStartOfBlockMinutes } from "./time.ts";
@@ -190,16 +196,17 @@ export async function getPlayerBenchmarks(
       countEntries.push(entry);
       countPipe.zcount(entry.key, "0", entry.raw!);
       if (bracket) {
-        const bracketKey = `${entry.key}:${bracket}`;
-        countPipe.zcard(bracketKey);
-        countPipe.zcount(bracketKey, "0", entry.raw!);
+        const hero = m.players[entry.playerIdx].hero_id;
+        getBenchmarkBucketKeys(entry.metric, hero, bracket, null).forEach(
+          (key) => countPipe.hgetall(key),
+        );
       }
     }
   }
 
   if (countEntries.length > 0) {
     const countRes = await countPipe.exec();
-    const stride = bracket ? 3 : 1;
+    const stride = bracket ? 1 + BENCHMARK_BUCKET_DAYS : 1;
     for (let idx = 0; idx < countEntries.length; idx += 1) {
       const entry = countEntries[idx];
       const base = idx * stride;
@@ -212,13 +219,18 @@ export async function getPlayerBenchmarks(
           : count / entry.card;
       results[entry.playerIdx][entry.metric].pct = pct;
       if (bracket) {
-        const bracketCard = Number(countRes?.[base + 1]?.[1] ?? 0);
-        if (bracketCard > 0) {
-          const bracketCount = Number(countRes?.[base + 2]?.[1] ?? 0);
+        const buckets = mergeBenchmarkBuckets(
+          (countRes ?? [])
+            .slice(base + 1, base + stride)
+            .map(([, hash]) => hash as Record<string, string>),
+        );
+        const { count: bracketCount, total: bracketTotal } =
+          countBucketsAtOrBelow(entry.metric, buckets, Number(entry.raw));
+        if (bracketTotal > 0) {
           results[entry.playerIdx][entry.metric].pct_bracket =
             entry.metric === "deaths_per_min"
-              ? 1 - bracketCount / bracketCard
-              : bracketCount / bracketCard;
+              ? 1 - bracketCount / bracketTotal
+              : bracketCount / bracketTotal;
         }
       }
     }

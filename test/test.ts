@@ -16,7 +16,13 @@ import config from "../config.ts";
 import spec from "../svc/api/spec.ts";
 import { getPlayerMatches } from "../svc/util/buildPlayer.ts";
 import { insertMatch } from "../svc/util/insert.ts";
-import { buildMatch } from "../svc/util/buildMatch.ts";
+import { buildMatch, getPlayerBenchmarks } from "../svc/util/buildMatch.ts";
+import {
+  addToBenchmarkBuckets,
+  getBenchmarkBucket,
+  getBenchmarkBucketKey,
+} from "../svc/util/benchmarksUtil.ts";
+import { getStartOfBlockMinutes } from "../svc/util/time.ts";
 import db, { upsertPlayer } from "../svc/store/db.ts";
 import clickhouse from "../svc/store/clickhouse.ts";
 import { suite, test, before, beforeEach, after } from "node:test";
@@ -211,6 +217,77 @@ suite(styleText("blue", "ACTIONS PER MINUTE"), async () => {
     } as unknown as ParsedPlayerMatch;
     computeMatchData(pm);
     assert.equal(pm.actions_per_min, 21);
+  });
+});
+
+suite(styleText("blue", "BENCHMARK BUCKETS"), async () => {
+  // A hero id no test match uses
+  const heroId = 999;
+  before(async () => {
+    // 400, 405, ... 895 gpm today, for bracket 5 alone and for bracket 5 cores
+    for (let i = 0; i < 100; i += 1) {
+      addToBenchmarkBuckets("gold_per_min", 400 + i * 5, heroId, 5, null);
+      addToBenchmarkBuckets("gold_per_min", 400 + i * 5, heroId, 5, "core");
+    }
+    for (const role of [null, "core"]) {
+      // One 300 gpm match six days ago, still in the window
+      await redis.hincrby(
+        getBenchmarkBucketKey(
+          getStartOfBlockMinutes(60 * 24, -6),
+          "gold_per_min",
+          heroId,
+          5,
+          role,
+        ),
+        "30",
+        1,
+      );
+      // Seven days ago is out of the window
+      await redis.hincrby(
+        getBenchmarkBucketKey(
+          getStartOfBlockMinutes(60 * 24, -7),
+          "gold_per_min",
+          heroId,
+          5,
+          role,
+        ),
+        "200",
+        5000,
+      );
+    }
+  });
+  test("buckets don't lose a step to float division", () => {
+    assert.equal(getBenchmarkBucket("kills_per_min", 0.29), 29);
+    assert.equal(getBenchmarkBucket("gold_per_min", 509), 50);
+  });
+  test("filtered benchmarks read the last 7 days of buckets", async () => {
+    const res = await supertest(app).get(
+      `/api/benchmarks?hero_id=${heroId}&bracket=5&role=core`,
+    );
+    assert.equal(res.statusCode, 200);
+    const gpm = res.body.result.gold_per_min;
+    // 101 matches: position 50 is 645 gpm, reported as its bucket, 640
+    assert.equal(gpm.find((p: any) => p.percentile === 0.5).value, 640);
+    assert.equal(gpm.find((p: any) => p.percentile === 0.99).value, 890);
+    assert.equal(gpm.find((p: any) => p.percentile === 0.1).value, 440);
+  });
+  test("a filter with no matches returns null values", async () => {
+    const res = await supertest(app).get(
+      `/api/benchmarks?hero_id=${heroId}&role=support`,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.result.gold_per_min[0].value, null);
+  });
+  test("match players get a percentile within the bracket", async () => {
+    const match = {
+      match_id: 1,
+      game_mode: 22,
+      duration: 600,
+      players: [{ player_slot: 0, hero_id: heroId, gold_per_min: 645 }],
+    } as unknown as Match;
+    const [player] = await getPlayerBenchmarks(match, 5);
+    // 300 and 400 to 645 are at or below the 640 bucket: 51 of 101
+    assert.equal(player.gold_per_min.pct_bracket, 51 / 101);
   });
 });
 

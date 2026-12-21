@@ -6,7 +6,7 @@ import redis, { redisCount } from "./store/redis.ts";
 import { isSignificant } from "./util/compute.ts";
 import { getEndOfWeek, getStartOfBlockMinutes } from "./util/time.ts";
 import { getAnonymousAccountId, isRadiant, isRanked, isTurbo } from "./util/utility.ts";
-import { benchmarks } from "./util/benchmarksUtil.ts";
+import { addToBenchmarkBuckets, benchmarks } from "./util/benchmarksUtil.ts";
 
 await runReliableQueue<CountsJob>("counts", 2, async ([job]) => {
     const match = job;
@@ -216,22 +216,14 @@ await runReliableQueue<CountsJob>("counts", 2, async ([job]) => {
                   2,
                 );
                 redis.expireat(rkey, expiretime);
-                // Filtered sets keep both slots so every key has the same
-                // shape, with an empty segment for the filter not in use.
-                const role = roles.get(p.player_slot);
+                const role = roles.get(p.player_slot) ?? null;
                 if (role) {
-                  const roleKey = `${rkey}::${role}`;
-                  redis.zadd(roleKey, metric, match.match_id);
-                  redis.expireat(roleKey, expiretime);
+                  addToBenchmarkBuckets(key, metric, p.hero_id, null, role);
                 }
                 if (rank) {
-                  const rankKey = `${rkey}:${rank}:`;
-                  redis.zadd(rankKey, metric, match.match_id);
-                  redis.expireat(rankKey, expiretime);
+                  addToBenchmarkBuckets(key, metric, p.hero_id, rank, null);
                   if (role) {
-                    const rankRoleKey = `${rkey}:${rank}:${role}`;
-                    redis.zadd(rankRoleKey, metric, match.match_id);
-                    redis.expireat(rankRoleKey, expiretime);
+                    addToBenchmarkBuckets(key, metric, p.hero_id, rank, role);
                   }
                 }
               }

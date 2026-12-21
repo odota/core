@@ -3,7 +3,13 @@ import config from "../../config.ts";
 import { teamScenariosQueryParams, metadata } from "./scenariosUtil.ts";
 import db from "../store/db.ts";
 import redis from "../store/redis.ts";
-import { benchmarks } from "./benchmarksUtil.ts";
+import {
+  benchmarks,
+  BENCHMARK_BUCKET_DAYS,
+  getBenchmarkBucketKeys,
+  getBucketPercentileValue,
+  mergeBenchmarkBuckets,
+} from "./benchmarksUtil.ts";
 import type { Request } from "express";
 import {
   countItemPopularity,
@@ -123,14 +129,34 @@ export async function getHeroBenchmarks(
 ) {
   const ret: AnyDict = {};
   const arr = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99];
-  // Key slots are benchmarks:<epoch>:<metric>:<hero>:<turbo>:<bracket>:<role>
-  // Filtered sets always carry both the bracket and role slots, empty for the
-  // ones not in use, and are only written for non-turbo matches:
-  // ...:<hero>::5:  ...:<hero>:::core  ...:<hero>::5:core
-  // The unfiltered key keeps no suffix at all so existing ones still resolve.
-  let suffix = "";
   if (bracket || role) {
-    suffix = `:${bracket ?? ""}:${role ?? ""}`;
+    // Filtered benchmarks are daily bucket counts, see benchmarksUtil
+    const metrics = Object.keys(benchmarks);
+    const pipe = redis.pipeline();
+    metrics.forEach((metric) => {
+      getBenchmarkBucketKeys(
+        metric,
+        heroId,
+        bracket ?? null,
+        role ?? null,
+      ).forEach((key) => pipe.hgetall(key));
+    });
+    const res = (await pipe.exec()) ?? [];
+    metrics.forEach((metric, i) => {
+      const buckets = mergeBenchmarkBuckets(
+        res
+          .slice(i * BENCHMARK_BUCKET_DAYS, (i + 1) * BENCHMARK_BUCKET_DAYS)
+          .map(([, hash]) => hash as Record<string, string>),
+      );
+      ret[metric] = arr.map((percentile) => ({
+        percentile,
+        value: getBucketPercentileValue(metric, buckets, percentile),
+      }));
+    });
+    return {
+      hero_id: Number(heroId),
+      result: ret,
+    };
   }
   const items: [metric: string, percentile: number][] = [];
   Object.keys(benchmarks).forEach((metric) => {
@@ -141,25 +167,20 @@ export async function getHeroBenchmarks(
   await Promise.all(
     items.map(async ([metric, percentile]) => {
       // Use data from previous epoch
-      let key =
-        [
-          "benchmarks",
-          getStartOfBlockMinutes(
-            Number(config.BENCHMARK_RETENTION_MINUTES),
-            -1,
-          ),
-          metric,
-          heroId,
-          "",
-        ].join(":") + suffix;
-      const backupKey =
-        [
-          "benchmarks",
-          getStartOfBlockMinutes(Number(config.BENCHMARK_RETENTION_MINUTES), 0),
-          metric,
-          heroId,
-          "",
-        ].join(":") + suffix;
+      let key = [
+        "benchmarks",
+        getStartOfBlockMinutes(Number(config.BENCHMARK_RETENTION_MINUTES), -1),
+        metric,
+        heroId,
+        "",
+      ].join(":");
+      const backupKey = [
+        "benchmarks",
+        getStartOfBlockMinutes(Number(config.BENCHMARK_RETENTION_MINUTES), 0),
+        metric,
+        heroId,
+        "",
+      ].join(":");
       const exists = await redis.exists(key);
       if (exists === 0) {
         // No data, use backup key (current epoch)
