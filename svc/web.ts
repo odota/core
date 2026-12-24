@@ -21,11 +21,7 @@ import config from "../config.ts";
 import stripe, { SUBSCRIBER_PRICE_ID } from "./store/stripe.ts";
 import { verifyCheckoutSession } from "./util/stripeCheckout.ts";
 import { buildStatus } from "./util/buildStatus.ts";
-import {
-  getEndOfDay,
-  getStartOfBlockMinutes,
-  getStartOfMonth,
-} from "./util/time.ts";
+import { getStartOfBlockMinutes, getStartOfMonth } from "./util/time.ts";
 import { convert64to32 } from "./util/utility.ts";
 import { detectAiTraffic } from "./util/aiTraffic.ts";
 
@@ -555,16 +551,26 @@ app.use(async (req, res, next) => {
     if (lowerPath === "/api/explorer" || lowerPath === "/api/explorer/") {
       rateCost = 10;
     }
+    const minuteStart = getStartOfBlockMinutes(1, 0);
+    const minuteKey = `rate_limit:${minuteStart}`;
+    const minuteExpire = Number(minuteStart) + 60;
+    const dayStart = getStartOfBlockMinutes(60 * 24, 0);
+    const dayKey = `daily_rate_limit:${dayStart}`;
+    const dayExpire = Number(dayStart) + 60 * 60 * 24;
     const command = redis.multi();
     command
-      .hincrby("rate_limit", res.locals.usageIdentifier, rateCost)
-      .expireat("rate_limit", getStartOfBlockMinutes(1, 1));
-    command
-      .hincrby("daily_rate_limit", res.locals.usageIdentifier, rateCost)
-      .expireat("daily_rate_limit", getEndOfDay());
+      .hincrby(minuteKey, res.locals.usageIdentifier, rateCost)
+      .expireat(minuteKey, minuteExpire);
+    if (!res.locals.isAPIRequest) {
+      command
+        .hincrby(dayKey, res.locals.usageIdentifier, rateCost)
+        .expireat(dayKey, dayExpire);
+    }
     const resp = await command.exec();
     const incrValue = resp?.[0]?.[1];
-    const dailyIncrValue = resp?.[2]?.[1];
+    const dailyIncrValue = !res.locals.isAPIRequest
+      ? resp?.[2]?.[1]
+      : undefined;
     if (config.NODE_ENV === "development" || config.NODE_ENV === "test") {
       // console.log(resp);
       console.log(
@@ -575,12 +581,14 @@ app.use(async (req, res, next) => {
       );
     }
     const remMinute = Number(rateLimit) - Number(incrValue);
-    const remDay = Number(config.API_FREE_LIMIT) - Number(dailyIncrValue);
+    const remDay = !res.locals.isAPIRequest
+      ? Number(config.API_FREE_LIMIT) - Number(dailyIncrValue)
+      : undefined;
     res.set({
       "X-Rate-Limit-Remaining-Minute": remMinute,
       "X-IP-Address": ip,
     });
-    if (!res.locals.isAPIRequest) {
+    if (remDay !== undefined) {
       res.set({
         "X-Rate-Limit-Remaining-Day": remDay,
       });
@@ -590,7 +598,7 @@ app.use(async (req, res, next) => {
         error: "minute rate limit exceeded",
       });
     }
-    if (!res.locals.isAPIRequest && remDay < 0) {
+    if (remDay !== undefined && remDay < 0) {
       return res.status(429).json({
         error: "daily api limit exceeded",
       });
