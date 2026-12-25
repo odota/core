@@ -10,9 +10,5 @@
     "type": "git",
     "url": "http://github.com/odota/core"
   },
-  "type": "module",
-  "dependencies": {
-    "protobufjs": "^7.5.4",
-    "steam-user-odota": "^5.2.11"
-  }
+  "type": "module"
 }

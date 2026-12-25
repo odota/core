@@ -3,25 +3,28 @@
  * Provides HTTP endpoints for other workers.
  * Approx limits: 100 per account per day, 500 per IP per day
  * */
-import SteamUser from "steam-user-odota";
+import SteamClient from "./util/steamClient.ts";
+import fs from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import { gzip as gzipCb } from "node:zlib";
 import { promisify } from "node:util";
 import config from "../config.ts";
-import ProtoBuf from "protobufjs";
+import { ProtoRoot } from "./util/protobuf.ts";
 
 const gzip = promisify(gzipCb);
 
-const clientMap = new Map<string, SteamUser>();
+const clientMap = new Map<string, SteamClient>();
 const matchAttempts = new Map<string, number>();
 const failedLogin = new Map<string, string>();
 
 const numAccounts = Number(config.RETRIEVER_NUM_ACCOUNTS);
 const matchesPerAccount = 100;
-const matchRequestInterval = Math.max(1000 / numAccounts, 250);
+const getMatchRequestInterval = () =>
+  Math.max(1000 / Math.max(clientMap.size, 1), 250);
 const port = config.PORT || config.RETRIEVER_PORT;
 const noneReady = () => clientMap.size === 0;
+let shuttingDown = false;
 let lastMatchRequestTime: number | null = null;
 let matchRequests = 0;
 let matchSuccesses = 0;
@@ -32,17 +35,8 @@ let aliasSuccesses = 0;
 const DOTA_APPID = 570;
 let publicIP = "";
 
-const root = new ProtoBuf.Root();
-const builder = root.loadSync(
-  [
-    "./proto/gcsystemmsgs.proto",
-    "./proto/enums_clientserver.proto",
-    "./proto/dota_gcmessages_msgid.proto",
-    "./proto/dota_gcmessages_client.proto",
-  ],
-  {
-    keepCase: true,
-  },
+const builder = ProtoRoot.fromJSON(
+  JSON.parse(fs.readFileSync("./proto/retriever.json", "utf8")),
 );
 const EGCBaseClientMsg = builder.lookupEnum("EGCBaseClientMsg");
 const EDOTAGCMsg = builder.lookupEnum("EDOTAGCMsg");
@@ -57,7 +51,7 @@ const CMsgGCMatchDetailsResponse = builder.lookupType(
   "CMsgGCMatchDetailsResponse",
 );
 
-setInterval(() => {
+const heartbeatInterval = setInterval(() => {
   const shouldRestart =
     matchRequests >= clientMap.size * matchesPerAccount ||
     profileRequests - profileSuccesses > 100000 ||
@@ -66,10 +60,15 @@ setInterval(() => {
     return selfDestruct();
   }
   // Re-register ourselves as available
-  if (config.SERVICE_REGISTRY_HOST && !noneReady()) {
+  if (config.SERVICE_REGISTRY_HOST && !noneReady() && publicIP) {
     const registerUrl = `https://${config.SERVICE_REGISTRY_HOST}/register/retriever/${publicIP}?key=${config.RETRIEVER_SECRET}`;
     console.log("registerUrl: %s", registerUrl);
-    fetch(registerUrl, { method: "POST" });
+    fetch(registerUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(4000),
+    }).catch((err) => {
+      console.error("register error:", err);
+    });
   }
 }, 5000);
 
@@ -86,13 +85,18 @@ const server = createServer(async (req, res) => {
         osUptime: getOSUptime(),
         hostname: os.hostname(),
         numReadyAccounts: clientMap.size,
-        failedLogin,
+        failedLogin: Object.fromEntries(failedLogin),
       };
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));
     } else if (url.pathname === "/healthz") {
       res.end("ok");
     } else {
+      if (shuttingDown) {
+        res.statusCode = 503;
+        res.end("shutting down");
+        return;
+      }
       if (
         config.RETRIEVER_SECRET &&
         config.RETRIEVER_SECRET !== url.searchParams.get("key")
@@ -107,6 +111,7 @@ const server = createServer(async (req, res) => {
         res.end("not ready");
         return;
       }
+      const matchRequestInterval = getMatchRequestInterval();
       console.log(
         "numReady: %s, matches: %s/%s, profiles: %s/%s, aliases: %s/%s, uptime: %s, matchRequestDelay: %s",
         clientMap.size,
@@ -125,21 +130,28 @@ const server = createServer(async (req, res) => {
         const rKey = keys[Math.floor(Math.random() * keys.length)];
         const client = clientMap.get(rKey)!;
         profileRequests += 1;
+        const timeout = setTimeout(() => {
+          if (!res.headersSent) {
+            res.statusCode = 504;
+            res.end("timeout");
+          }
+        }, 4000);
         client.sendToGC(
           DOTA_APPID,
           EDOTAGCMsg.values.k_EMsgClientToGCGetProfileCard,
           {},
-          Buffer.from(
-            CMsgClientToGCGetProfileCard.encode({
-              account_id: Number(accountId),
-            }).finish(),
-          ),
+          CMsgClientToGCGetProfileCard.encode({
+            account_id: Number(accountId),
+          }),
           (appid, msgType, payload) => {
-            // console.log(appid, msgType, payload);
-            profileSuccesses += 1;
-            const profileCard = CMsgDOTAProfileCard.decode(payload);
-            res.setHeader("Content-Type", "application/json");
-            res.end(JSON.stringify(profileCard));
+            clearTimeout(timeout);
+            if (!res.headersSent) {
+              // console.log(appid, msgType, payload);
+              profileSuccesses += 1;
+              const profileCard = CMsgDOTAProfileCard.decode(payload);
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify(profileCard));
+            }
           },
         );
       } else if (url.pathname.startsWith("/match")) {
@@ -173,18 +185,18 @@ const server = createServer(async (req, res) => {
         const timeout = setTimeout(() => {
           // Respond to send back header info even if no response from GC
           // Use a 204 status code to avoid exception, we'll check the response body after and read headers
-          res.statusCode = 204;
-          res.end();
+          if (!res.headersSent) {
+            res.statusCode = 204;
+            res.end();
+          }
         }, 4000);
         client.sendToGC(
           DOTA_APPID,
           EDOTAGCMsg.values.k_EMsgGCMatchDetailsRequest,
           {},
-          Buffer.from(
-            CMsgGCMatchDetailsRequest.encode({
-              match_id: Number(matchId),
-            }).finish(),
-          ),
+          CMsgGCMatchDetailsRequest.encode({
+            match_id: Number(matchId),
+          }),
           async (appid, msgType, payload) => {
             clearTimeout(timeout);
             // Check if we already sent the response to avoid double-sending on slow requests
@@ -246,9 +258,19 @@ const server = createServer(async (req, res) => {
         const rKey = keys[Math.floor(Math.random() * keys.length)];
         const client = clientMap.get(rKey)!;
         aliasRequests += 1;
+        const timeout = setTimeout(() => {
+          if (!res.headersSent) {
+            res.statusCode = 504;
+            res.end("timeout");
+          }
+        }, 4000);
         client.getAliases(
           url.pathname.split("/")[2]?.split(","),
           async (err, aliases) => {
+            clearTimeout(timeout);
+            if (res.headersSent) {
+              return;
+            }
             if (err) {
               res.statusCode = 500;
               res.end(err.message || err);
@@ -257,8 +279,10 @@ const server = createServer(async (req, res) => {
             aliasSuccesses += 1;
             try {
               const compressed = await gzip(JSON.stringify(aliases));
-              res.setHeader("Content-Encoding", "gzip");
-              res.end(compressed);
+              if (!res.headersSent) {
+                res.setHeader("Content-Encoding", "gzip");
+                res.end(compressed);
+              }
             } catch (e) {
               console.log(e);
               if (!res.headersSent) {
@@ -275,8 +299,10 @@ const server = createServer(async (req, res) => {
     }
   } catch (e) {
     console.log(e);
-    res.statusCode = 500;
-    res.end("error");
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.end("error");
+    }
   }
 });
 server.listen(port, () => {
@@ -295,12 +321,17 @@ if (config.SERVICE_REGISTRY_HOST) {
       "&count=" +
       numAccounts;
     console.log("logOnUrl: %s", logOnUrl);
-    const resp = await fetch(logOnUrl);
-    if (resp.ok) {
-      logOns = await resp.json();
-    } else {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const resp = await fetch(logOnUrl, { signal: AbortSignal.timeout(5000) });
+      if (resp.ok) {
+        logOns = await resp.json();
+        continue;
+      }
+      console.error("logOnUrl failed with status %s", resp.status);
+    } catch (err) {
+      console.error("logOnUrl fetch error:", err);
     }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 } else {
   // Generate logons from config
@@ -314,7 +345,7 @@ if (config.SERVICE_REGISTRY_HOST) {
 // Some logins may fail, and sometimes the Steam CM never returns a response
 // So don't block on successful login and we'll just make sure we have at least one working with noneReady
 logOns.forEach((logOnDetails) => {
-  const client = new SteamUser();
+  const client = new SteamClient();
   let relogTimeout: NodeJS.Timeout | undefined;
   client.on("loggedOn", () => {
     console.log("%s: loggedOn", logOnDetails.accountName);
@@ -322,6 +353,7 @@ logOns.forEach((logOnDetails) => {
     publicIP = client.publicIP;
     // Launch Dota 2
     client.gamesPlayed(DOTA_APPID, true);
+    clearTimeout(relogTimeout);
     relogTimeout = setTimeout(() => {
       // Relog if we don't successfully finish connecting
       console.log("%s: relogging", logOnDetails.accountName);
@@ -357,21 +389,50 @@ logOns.forEach((logOnDetails) => {
     // We can also handle other GC responses here if not using callbacks
   });
   client.on("steamGuard", (domain, callback) => {
+    clearTimeout(relogTimeout);
+    clientMap.delete(logOnDetails.accountName);
     console.log("Steam Guard code needed from email ending in " + domain);
     failedLogin.set(logOnDetails.accountName, "steamGuard");
     // callback(code);
   });
+  client.on("disconnected", (eresult, msg) => {
+    clearTimeout(relogTimeout);
+    clientMap.delete(logOnDetails.accountName);
+    console.log(
+      "%s: disconnected (%s%s)",
+      logOnDetails.accountName,
+      SteamClient.EResult[eresult] ?? eresult,
+      msg ? `: ${msg}` : "",
+    );
+  });
   client.on("error", (err: any) => {
+    clearTimeout(relogTimeout);
+    clientMap.delete(logOnDetails.accountName);
     console.error(err);
-    failedLogin.set(logOnDetails.accountName, SteamUser.EResult[err.eresult]);
+    failedLogin.set(
+      logOnDetails.accountName,
+      SteamClient.EResult[err.eresult] ?? err.message ?? String(err),
+    );
   });
   client.logOn(logOnDetails);
 });
 
 function selfDestruct() {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  clearInterval(heartbeatInterval);
   console.log("shutting down");
-  process.exit(0);
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => {
+    process.exit(0);
+  }, 5000).unref();
 }
+process.on("SIGTERM", selfDestruct);
+process.on("SIGINT", selfDestruct);
 function getUptime() {
   return process.uptime();
 }

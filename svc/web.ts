@@ -5,8 +5,6 @@
 import compression from "compression";
 import session from "cookie-session";
 import express from "express";
-import passport from "passport";
-import { SteamOpenIdStrategy } from "passport-steam-openid";
 import cors from "cors";
 import keys from "./api/keyManagement.ts";
 import api from "./api/api.ts";
@@ -43,36 +41,90 @@ function isUnlimitedPath(path: string) {
   return unlimitedPaths.includes(path.toLowerCase());
 }
 
-// PASSPORT config
-passport.serializeUser((user, done) => {
-  done(null, user.account_id);
-});
-passport.deserializeUser((accountId, done) => {
-  done(null, {
-    // This is currently a number but Express.User wants it to be string
-    account_id: accountId as string,
+// Steam OpenID 2.0 auth helpers
+const STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login";
+const STEAM_OPENID_NS = "http://specs.openid.net/auth/2.0";
+const STEAM_OPENID_ID_SELECT = `${STEAM_OPENID_NS}/identifier_select`;
+const STEAM_OPENID_SIGNED =
+  "signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle";
+const STEAM_OPENID_PROPS = [
+  "openid.ns",
+  "openid.mode",
+  "openid.op_endpoint",
+  "openid.claimed_id",
+  "openid.identity",
+  "openid.return_to",
+  "openid.response_nonce",
+  "openid.assoc_handle",
+  "openid.signed",
+  "openid.sig",
+];
+
+function getSteamLoginUrl(returnURL: string): string {
+  const params = new URLSearchParams({
+    "openid.mode": "checkid_setup",
+    "openid.ns": STEAM_OPENID_NS,
+    "openid.identity": STEAM_OPENID_ID_SELECT,
+    "openid.claimed_id": STEAM_OPENID_ID_SELECT,
+    "openid.return_to": returnURL,
   });
-});
-passport.use(
-  new SteamOpenIdStrategy(
-    {
-      returnURL: `${host}/return`,
-      profile: false,
+  return `${STEAM_OPENID_ENDPOINT}?${params.toString()}`;
+}
+
+async function verifySteamOpenId(
+  query: Record<string, any>,
+  returnURL: string,
+): Promise<string | null> {
+  const keys = Object.keys(query);
+  if (keys.length !== STEAM_OPENID_PROPS.length) {
+    return null;
+  }
+  for (const key of STEAM_OPENID_PROPS) {
+    if (typeof query[key] !== "string" || !query[key]) {
+      return null;
+    }
+  }
+  if (
+    query["openid.ns"] !== STEAM_OPENID_NS ||
+    query["openid.mode"] !== "id_res" ||
+    query["openid.op_endpoint"] !== STEAM_OPENID_ENDPOINT ||
+    query["openid.claimed_id"] !== query["openid.identity"] ||
+    query["openid.assoc_handle"] !== "1234567890" ||
+    query["openid.signed"] !== STEAM_OPENID_SIGNED ||
+    query["openid.return_to"] !== returnURL
+  ) {
+    return null;
+  }
+  const idMatch = query["openid.claimed_id"].match(
+    /^https:\/\/steamcommunity\.com\/openid\/id\/(7656119[0-9]{10})\/?$/,
+  );
+  if (!idMatch) {
+    return null;
+  }
+  const body = new URLSearchParams();
+  for (const key of STEAM_OPENID_PROPS) {
+    body.set(key, key === "openid.mode" ? "check_authentication" : query[key]);
+  }
+  const resp = await fetch(STEAM_OPENID_ENDPOINT, {
+    method: "POST",
+    redirect: "manual",
+    signal: AbortSignal.timeout(10000),
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Origin: "https://steamcommunity.com",
+      Referer: "https://steamcommunity.com",
     },
-    async (req, identifier, profile, cb) => {
-      redisCount("login");
-      const steamid = profile.steamid;
-      const player = {
-        steamid,
-        account_id: Number(convert64to32(steamid)),
-        last_login: new Date(),
-      };
-      await upsertPlayer(db, player);
-      // This is currently a number but Express.User wants it to be string
-      cb(null, { account_id: player.account_id as unknown as string });
-    },
-  ),
-);
+    body: body.toString(),
+  });
+  if (resp.status !== 200) {
+    return null;
+  }
+  const text = await resp.text();
+  if (text !== `ns:${STEAM_OPENID_NS}\nis_valid:true\n`) {
+    return null;
+  }
+  return idMatch[1];
+}
 
 // Do logging when requests finish
 const onResFinish = async (
@@ -165,23 +217,13 @@ if (config.NODE_ENV === "test") {
   });
 }
 
-// Session/Passport middleware
+// Session middleware
 // req.user available after this
 app.use(session(sessOptions));
-app.use(passport.initialize());
-app.use(passport.session());
-// register regenerate & save after the cookieSession middleware initialization
-// Fix for passport 0.6.0+ which expects these functions
-app.use((req, res, next) => {
-  if (req.session && !req.session.regenerate) {
-    req.session.regenerate = (cb: Function) => {
-      cb();
-    };
-  }
-  if (req.session && !req.session.save) {
-    req.session.save = (cb: Function) => {
-      cb();
-    };
+app.use((req, _res, next) => {
+  const accountId = req.session?.passport?.user;
+  if (accountId !== undefined && accountId !== null && !req.user) {
+    req.user = { account_id: String(accountId) };
   }
   next();
 });
@@ -370,27 +412,40 @@ app.get("/status", async (req, res, next) => {
   return res.json(status);
 });
 
-app.get("/login", passport.authenticate("steam-openid"));
+app.get("/login", (_req, res) => {
+  return res.redirect(getSteamLoginUrl(`${host}/return`));
+});
 
-app.get("/return", passport.authenticate("steam-openid"), (req, res) => {
+app.get("/return", async (req, res) => {
+  const returnURL = `${host}/return`;
+  if (req.query["openid.mode"] !== "id_res") {
+    return res.redirect(getSteamLoginUrl(returnURL));
+  }
+  const steamid = await verifySteamOpenId(req.query, returnURL);
+  if (!steamid) {
+    return res.status(401).json({ error: "Steam OpenID verification failed" });
+  }
+  redisCount("login");
+  const player = {
+    steamid,
+    account_id: Number(convert64to32(steamid)),
+    last_login: new Date(),
+  };
+  await upsertPlayer(db, player);
+  req.session = { passport: { user: player.account_id } };
+  req.user = { account_id: String(player.account_id) };
   if (config.UI_HOST) {
-    return res.redirect(
-      req.user
-        ? `${config.UI_HOST}/players/${req.user.account_id}`
-        : config.UI_HOST,
-    );
+    return res.redirect(`${config.UI_HOST}/players/${player.account_id}`);
   }
   return res.redirect("/api");
 });
 
 app.get("/logout", (req, res) => {
-  req.logout(() => {
-    req.session = null;
-    if (config.UI_HOST) {
-      return res.redirect(config.UI_HOST);
-    }
-    return res.redirect("/api");
-  });
+  req.session = null;
+  if (config.UI_HOST) {
+    return res.redirect(config.UI_HOST);
+  }
+  return res.redirect("/api");
 });
 
 // req.body available after this

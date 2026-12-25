@@ -1,7 +1,8 @@
-import ProtoBuf from "protobufjs";
+import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { zstdDecompress as zstdDecompressCb } from "node:zlib";
 import { promisify } from "node:util";
+import { ProtoRoot } from "../util/protobuf.ts";
 import { buildReplayUrl } from "../util/utility.ts";
 import { MatchFetcherBase } from "./MatchFetcherBase.ts";
 import { GcdataFetcher } from "./GcdataFetcher.ts";
@@ -15,10 +16,9 @@ const gcFetcher = new GcdataFetcher();
 // Get a sample meta file
 // curl http://replay117.valve.net/570/7468445438_1951738768.meta.bz2
 
-const root = new ProtoBuf.Root();
-const builder = root.loadSync("./proto/dota_match_metadata.proto", {
-  keepCase: true,
-});
+const builder = ProtoRoot.fromJSON(
+  JSON.parse(fs.readFileSync("./proto/meta.json", "utf8")),
+);
 const CDOTAMatchMetadataFile = builder.lookupType("CDOTAMatchMetadataFile");
 
 export class MetaFetcher extends MatchFetcherBase<Record<string, any>> {

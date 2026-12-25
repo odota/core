@@ -1,13 +1,13 @@
 FROM node:24-alpine
 
-COPY proto /usr/src/proto
-COPY svc/retriever.ts /usr/src/svc/retriever.ts
-COPY config.ts /usr/src/config.ts
-COPY index.ts /usr/src/index.ts
-COPY package.retriever.json /usr/src/package.json
-
 WORKDIR /usr/src
 
-RUN npm install
+COPY package.retriever.json /usr/src/package.json
+COPY proto/retriever.json /usr/src/proto/retriever.json
+COPY svc/retriever.ts /usr/src/svc/retriever.ts
+COPY svc/util/steamClient.ts /usr/src/svc/util/steamClient.ts
+COPY svc/util/protobuf.ts /usr/src/svc/util/protobuf.ts
+COPY config.ts /usr/src/config.ts
+COPY index.ts /usr/src/index.ts
 
-CMD ["npm",  "start"]
+CMD ["node", "index.ts"]

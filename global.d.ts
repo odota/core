@@ -5,6 +5,9 @@ declare namespace Express {
   interface User {
     account_id: string;
   }
+  interface Request {
+    user?: User;
+  }
 }
 
 type QueryObj = {

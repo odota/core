@@ -1,12 +1,12 @@
+import fs from "node:fs";
 import { spawn } from "child_process";
 import { buffer } from "stream/consumers";
-import ProtoBuf from "protobufjs";
+import { ProtoRoot } from "../svc/util/protobuf.ts";
 
 const url = "http://replay152.valve.net/570/7503212404_1277518156.meta.bz2";
-const root = new ProtoBuf.Root();
-const builder = root.loadSync("./proto/dota_match_metadata.proto", {
-  keepCase: true,
-});
+const builder = ProtoRoot.fromJSON(
+  JSON.parse(fs.readFileSync("./proto/meta.json", "utf8")),
+);
 const CDOTAMatchMetadataFile = builder.lookupType("CDOTAMatchMetadataFile");
 
 console.time("fetch");

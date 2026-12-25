@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import SteamUser from "steam-user-odota";
+import SteamClient from "../svc/util/steamClient.ts";
 const accountData = fs.readFileSync("./STEAM_ACCOUNT_DATA.txt", "utf8");
 const accountArray = accountData.split(/\r\n|\r|\n/g);
 
@@ -12,10 +12,10 @@ for (let i = Number(process.argv[2]) || 0; i < accountArray.length; i++) {
   };
   console.log(logOnDetails);
   await new Promise((resolve, reject) => {
-    const client = new SteamUser();
+    const client = new SteamClient();
     client.logOn(logOnDetails);
     client.on("loggedOn", (logOnResp: any) => {
-      if (logOnResp.eresult === SteamUser.EResult.OK) {
+      if (logOnResp.eresult === SteamClient.EResult.OK) {
         console.log(i, user, pass, "passed", logOnResp.eresult);
         client.logOff();
         resolve(null);
@@ -32,10 +32,10 @@ for (let i = Number(process.argv[2]) || 0; i < accountArray.length; i++) {
     });
     client.on("error", (err: any) => {
       console.log(err);
-      if (err.eresult === SteamUser.EResult.AccountDisabled) {
+      if (err.eresult === SteamClient.EResult.AccountDisabled) {
         console.log(i, user, pass, "failed", err.eresult);
         fs.appendFileSync("./FAILED.txt", user + "\n");
-      } else if (err.eresult === SteamUser.EResult.InvalidPassword) {
+      } else if (err.eresult === SteamClient.EResult.InvalidPassword) {
         console.log(i, user, pass, "failed", err.eresult);
         fs.appendFileSync("./FAILED.txt", user + "\n");
       }
