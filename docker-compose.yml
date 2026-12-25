@@ -19,7 +19,7 @@ services:
     image: redis:7
     container_name: odota-redis
   parser:
-    image: odota/parser
+    image: odota/parser-haste
     container_name: odota-parser
   core:
     build:

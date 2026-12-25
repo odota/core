@@ -11,7 +11,7 @@ sudo iptables -w -A INPUT -p tcp --dport 5600 -j ACCEPT
 sudo docker run -d --name parseServer --restart=always --net=host --log-opt max-size=1g \
   -e SERVICE_REGISTRY_HOST="${SERVICE_REGISTRY_HOST}" \
   -e RETRIEVER_SECRET="${RETRIEVER_SECRET}" \
-  odota/parser || sudo docker start parseServer
+  odota/parser-haste || sudo docker start parseServer
 
 # Also configure this host as a Steam API proxy node
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -43,7 +43,7 @@
   - `pm2 kill` Stop pm2 and all the processes if things are stuck
 - `docker system prune` Cleans your system of any stopped containers, images, and volumes
 - `docker-compose build` Rebuilds your containers (e.g. for database schema updates)
-- `docker pull odota/parser` You may need to do this if the Java parse server has updated. Remove and recreate the parser container to run the latest code.
+- `docker pull odota/parser-haste` You may need to do this if the parse server has updated. Remove and recreate the parser container to run the latest code.
 - `npm test` runs the test suite using the Node.js test runner
 - Starter data
   - You can request a parse by ID to get a match with parsed data, e.g. `npm run request`
