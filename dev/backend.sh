@@ -67,15 +67,9 @@ container_unit redis /var/lib/redis "" \
   -v /var/lib/redis:/data \
   redis:7 /usr/local/bin/redis-server
 
-# Replay parser, listens on :5600 (core's default PARSER_HOST is localhost:5600)
-container_unit parseServer "" "" \
-  --cpus=4 --memory=8g \
-  -e SERVICE_REGISTRY_HOST=api.opendota.com -e RETRIEVER_SECRET=REPLACE_ME \
-  odota/parser-haste
-
-container_unit backend "" "postgres.service redis.service clickhouse.service parseServer.service" \
+container_unit backend "" "postgres.service redis.service clickhouse.service" \
   -e PROVIDER=gce -e GROUP=backend -e FRONTEND_PORT=80 \
   odota/core:latest sh -c \"npm start\"
 
 systemctl daemon-reload
-systemctl start postgres.service clickhouse.service redis.service parseServer.service backend.service
+systemctl start postgres.service clickhouse.service redis.service backend.service
