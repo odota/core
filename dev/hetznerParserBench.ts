@@ -55,7 +55,7 @@ type HetznerServer = {
   public_net?: { ipv4?: { ip?: string } };
 };
 
-// Response of odota/parser's GET /stats endpoint. The p50 fields are null
+// Response of odota/parser-haste's GET /stats endpoint. The p50 fields are null
 // until the first successful parse/download has been sampled.
 type ParserStats = {
   instance_type?: string;

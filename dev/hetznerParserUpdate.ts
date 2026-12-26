@@ -1,6 +1,6 @@
 // Rebuilds all Hetzner Cloud parser nodes matching a label selector via the
 // Hetzner Cloud API (no SSH required), causing them to boot a fresh image and
-// pull the latest odota/parser Docker image via cloud-init.
+// pull the latest odota/parser-haste Docker image via cloud-init.
 //
 // Usage:
 //   HETZNER_TOKEN=... node dev/hetznerParserUpdate.ts

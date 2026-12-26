@@ -17,7 +17,7 @@ sudo docker run -d --name parseServer --restart=always --net=host --log-opt max-
   -e SERVICE_REGISTRY_HOST="${SERVICE_REGISTRY_HOST}" \
   -e RETRIEVER_SECRET="${RETRIEVER_SECRET}" \
   -e EXTERNAL=1 \
-  odota/parser || sudo docker start parseServer
+  odota/parser-haste || sudo docker start parseServer
 
 # Also configure this host as an external Steam API proxy node
 if [ "${ENABLE_PROXY}" = "1" ]; then

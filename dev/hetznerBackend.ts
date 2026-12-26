@@ -23,7 +23,7 @@
 //   CLICKHOUSE_IMAGE=clickhouse/clickhouse-server:26.10
 //   REDIS_IMAGE=redis:7
 //   CORE_IMAGE=odota/core:latest
-//   PARSER_IMAGE=odota/parser   # Java replay parser (parseServer container, port 5600)
+//   PARSER_IMAGE=odota/parser-haste  # replay parser (parseServer container, port 5600)
 //   PARSER_CPUS=12              # CPU limit (docker --cpus) for the parseServer container
 //   PARSER_MEMORY=24g           # memory limit (docker --memory) for the parseServer container
 
@@ -73,7 +73,7 @@ const CLICKHOUSE_IMAGE =
   process.env.CLICKHOUSE_IMAGE || "clickhouse/clickhouse-server:26.10";
 const REDIS_IMAGE = process.env.REDIS_IMAGE || "redis:7";
 const CORE_IMAGE = process.env.CORE_IMAGE || "odota/core:latest";
-const PARSER_IMAGE = process.env.PARSER_IMAGE || "odota/parser";
+const PARSER_IMAGE = process.env.PARSER_IMAGE || "odota/parser-haste";
 const PARSER_CPUS = Number(process.env.PARSER_CPUS || "12");
 if (!Number.isFinite(PARSER_CPUS) || PARSER_CPUS <= 0) {
   throw new Error("PARSER_CPUS must be a positive number");
