@@ -36,6 +36,7 @@ import {
 } from "../svc/util/utility.ts";
 import { addReliableJob } from "../svc/store/queue.ts";
 import { computeMatchData } from "../svc/util/compute.ts";
+import { buildPublicMatchesQuery } from "../svc/api/requests/publicMatchParams.ts";
 
 const { RETRIEVER_HOST, POSTGRES_URL } = config;
 const initPostgresHost = POSTGRES_URL.replace("/yasp_test", "/postgres");
@@ -679,6 +680,61 @@ suite(styleText("blue", "PRIVACY"), async () => {
       "/api/players/120269134/recentMatches",
     );
     assert.equal(res.body.length, 0);
+  });
+});
+
+suite("PUBLIC MATCH FILTER INDEXES", () => {
+  test("the schema has category/cursor indexes and filtered pages are ordered", async () => {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows: indexes } = await client.query(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'public_matches'",
+      );
+      for (const category of ["game_mode", "lobby_type"]) {
+        const index = indexes.find(
+          (row) => row.indexname === `public_matches_${category}_match_id_idx`,
+        );
+        assert.ok(index);
+        assert.ok(index.indexdef.includes(`(${category}, match_id DESC)`));
+        assert.ok(index.indexdef.includes("avg_rank_tier IS NOT NULL"));
+      }
+      // Isolated, synthetic rows; rollback so the rest of the suite is unaffected.
+      await client.query(`
+        INSERT INTO public_matches (match_id, start_time, game_mode, lobby_type, avg_rank_tier)
+        VALUES (9000000000001, 100, 22, 7, 30),
+               (9000000000002, 110, 22, 7, 30),
+               (9000000000003, 120, 22, 7, 30),
+               (9000000000004, 110, 22, 7, NULL),
+               (9000000000005, 110, 1, 7, 30),
+               (9000000000006, 110, 22, 0, 30)
+      `);
+      const query = buildPublicMatchesQuery({
+        start_time_min: "100",
+        start_time_max: "120",
+        game_mode: "22",
+        lobby_type: "7",
+        less_than_match_id: "9000000000007",
+        limit: "1",
+      });
+      assert.equal(query.error, undefined);
+      const first = await client.query(query.text!, query.values);
+      assert.equal(Number(first.rows[0].match_id), 9000000000002);
+      const next = buildPublicMatchesQuery({
+        start_time_min: "100",
+        start_time_max: "120",
+        game_mode: "22",
+        lobby_type: "7",
+        less_than_match_id: String(first.rows[0].match_id),
+        limit: "1",
+      });
+      assert.equal(next.error, undefined);
+      const second = await client.query(next.text!, next.values);
+      assert.equal(Number(second.rows[0].match_id), 9000000000001);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
   });
 });
 

@@ -339,6 +339,11 @@ CREATE TABLE IF NOT EXISTS public_matches (
 );
 CREATE INDEX IF NOT EXISTS public_matches_start_time_idx on public_matches(start_time);
 CREATE INDEX IF NOT EXISTS public_matches_avg_rank_tier_idx on public_matches(avg_rank_tier) WHERE avg_rank_tier IS NOT NULL;
+-- Equality filters on public matches can seek directly to the match ID cursor
+-- and return rows in descending match ID order. Time-only ranges use the
+-- existing start_time index; unfiltered pages use the primary key.
+CREATE INDEX IF NOT EXISTS public_matches_game_mode_match_id_idx ON public_matches (game_mode, match_id DESC) WHERE avg_rank_tier IS NOT NULL;
+CREATE INDEX IF NOT EXISTS public_matches_lobby_type_match_id_idx ON public_matches (lobby_type, match_id DESC) WHERE avg_rank_tier IS NOT NULL;
 CREATE INDEX IF NOT EXISTS public_matches_radiant_team_idx_gin ON public_matches USING GIN(radiant_team);
 CREATE INDEX IF NOT EXISTS public_matches_dire_team_idx_gin ON public_matches USING GIN(dire_team);
 
