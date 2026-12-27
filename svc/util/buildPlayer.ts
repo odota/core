@@ -273,6 +273,7 @@ export async function getPlayerHeroes(
     counts[hero_id_int] = {
       hero_id: hero_id_int,
       last_played: 0,
+      last_played_end: 0,
       games: 0,
       win: 0,
       with_games: 0,
@@ -291,6 +292,7 @@ export async function getPlayerHeroes(
     const sub = await buildPlayerQuery(accountId, queryObj, [
       "account_id",
       "start_time",
+      "duration",
       "player_slot",
       "radiant_win",
       "heroes",
@@ -298,6 +300,7 @@ export async function getPlayerHeroes(
     const rows = await clickhouse.query<{
       tm_hero: number;
       last_played: number;
+      last_played_end: number;
       games: number;
       win: number;
       with_games: number;
@@ -308,6 +311,7 @@ export async function getPlayerHeroes(
       SELECT
         JSONExtractInt(kv.2, 'hero_id') AS tm_hero,
         toInt64(maxIf(ifNull(start_time, 0), same_team AND is_self)) AS last_played,
+        toInt64(maxIf(ifNull(start_time, 0) + ifNull(duration, 0), same_team AND is_self)) AS last_played_end,
         toInt32(countIf(same_team AND is_self)) AS games,
         toInt32(countIf(same_team AND is_self AND player_win)) AS win,
         toInt32(countIf(same_team AND NOT is_self)) AS with_games,
@@ -318,6 +322,7 @@ export async function getPlayerHeroes(
         SELECT
           account_id,
           start_time,
+          duration,
           ((ifNull(player_slot, 0) < 128) = ifNull(radiant_win, false)) AS player_win,
           (ifNull(player_slot, 0) < 128) AS player_rad,
           arrayJoin(JSONExtractKeysAndValuesRaw(ifNull(heroes, '{}'))) AS kv,
@@ -330,6 +335,7 @@ export async function getPlayerHeroes(
     for (const r of rows) {
       if (r.tm_hero in counts) {
         counts[r.tm_hero].last_played = Number(r.last_played);
+        counts[r.tm_hero].last_played_end = Number(r.last_played_end);
         counts[r.tm_hero].games = Number(r.games);
         counts[r.tm_hero].win = Number(r.win);
         counts[r.tm_hero].with_games = Number(r.with_games);

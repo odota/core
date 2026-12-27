@@ -11,6 +11,11 @@ export default {
         description: "last_played",
         type: "integer",
       },
+      last_played_end: {
+        description:
+          "Unix time the player's last match with this hero ended (start_time + duration)",
+        type: "integer",
+      },
       games: {
         description: "games",
         type: "integer",
