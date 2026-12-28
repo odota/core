@@ -7,7 +7,7 @@
  * */
 import config from "../config.ts";
 import { addReliableJob, runReliableQueue } from "./store/queue.ts";
-import { buildReplayUrl, styleText } from "./util/utility.ts";
+import { buildReplayUrl, isEvent, styleText } from "./util/utility.ts";
 import redis, { redisCount } from "./store/redis.ts";
 import { apiFetcher, gcFetcher, parsedFetcher } from "./fetcher/allFetchers.ts";
 import { getPGroup } from "./util/pgroup.ts";
@@ -129,6 +129,12 @@ async function parseProcessor([job]: ParseJob[], [metadata]: JobMetadata[]) {
       String(metadata.jobId),
       styleText("green", `Fetched replay data in ${gcTime}ms`),
     );
+
+    if (isEvent(apiMatch)) {
+      await queueReconcile(gcMatch, pgroup, "pmh_parsed");
+      await log("skip", "Replay parse skipped (event match)");
+      return true;
+    }
 
     let url = buildReplayUrl(
       gcMatch.match_id,
