@@ -10,9 +10,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up QEMU
-        if: github.ref == 'refs/heads/master'
-        uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build and test core
@@ -28,16 +25,6 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          # Disabling linux/arm64 build for now to save some time
-          platforms: linux/amd64
-          push: true
-          tags: odota/core:latest
-      - name: Build and push retriever
-        if: github.ref == 'refs/heads/master'
-        uses: docker/build-push-action@v5
-        with:
-          context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: odota/retriever:latest
-          file: Dockerfile.retriever
+          tags: odota/core:latest

@@ -1,4 +1,4 @@
-// Cycles odota/retriever:latest tasks on AWS ECS Fargate Spot across multiple
+// Cycles odota/core:latest tasks on AWS ECS Fargate Spot across multiple
 // AWS regions with per-second billing and fresh public IPv4 addresses.
 // Uses Node built-in crypto + fetch (SigV4) — no AWS SDK dependency required.
 //
@@ -21,7 +21,7 @@
 //   SERVICE_REGISTRY_HOST=api.opendota.com
 //   RETRIEVER_SECRET=""
 //   RETRIEVER_PORT=80
-//   RETRIEVER_IMAGE=odota/retriever:latest
+//   RETRIEVER_IMAGE=odota/core:latest
 //   USE_SPOT=1                         # set to 0 to use on-demand FARGATE instead of FARGATE_SPOT
 //   ONCE=0                             # set to 1 to launch one task and exit
 
@@ -60,7 +60,7 @@ const SERVICE_REGISTRY_HOST =
   process.env.SERVICE_REGISTRY_HOST || "api.opendota.com";
 const RETRIEVER_SECRET = process.env.RETRIEVER_SECRET || "";
 const RETRIEVER_PORT = Number(process.env.RETRIEVER_PORT || "80");
-const RETRIEVER_IMAGE = process.env.RETRIEVER_IMAGE || "odota/retriever:latest";
+const RETRIEVER_IMAGE = process.env.RETRIEVER_IMAGE || "odota/core:latest";
 const USE_SPOT = process.env.USE_SPOT !== "0";
 const ONCE = process.env.ONCE === "1";
 

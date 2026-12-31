@@ -1,5 +1,5 @@
 // Provisions up to RETRIEVER_COUNT Hetzner Cloud CPX02 retriever nodes running
-// odota/retriever:latest (counting any already existing nodes with
+// odota/core:latest (counting any already existing nodes with
 // RETRIEVER_LABEL), and rotates all of their Primary IPv4 addresses on a
 // schedule via the Hetzner Cloud Primary IPs API.
 //
@@ -18,7 +18,7 @@
 //   SERVICE_REGISTRY_HOST=api.opendota.com
 //   RETRIEVER_SECRET=""
 //   RETRIEVER_PORT=80
-//   RETRIEVER_IMAGE=odota/retriever:latest
+//   RETRIEVER_IMAGE=odota/core:latest
 //   ROTATE_INTERVAL_SEC=600           # IPv4 rotation interval in seconds (default: 10 min)
 //   IP_HOLD_SEC=3000                  # hold unassigned Primary IPs for this many seconds before deleting (default: 50 min)
 //   CREATE_ONLY=0                     # set to 1 to ensure RETRIEVER_COUNT nodes exist and exit without rotating
@@ -70,7 +70,7 @@ const SERVICE_REGISTRY_HOST =
   process.env.SERVICE_REGISTRY_HOST || "api.opendota.com";
 const RETRIEVER_SECRET = process.env.RETRIEVER_SECRET || "";
 const RETRIEVER_PORT = process.env.RETRIEVER_PORT || "80";
-const RETRIEVER_IMAGE = process.env.RETRIEVER_IMAGE || "odota/retriever:latest";
+const RETRIEVER_IMAGE = process.env.RETRIEVER_IMAGE || "odota/core:latest";
 const ROTATE_INTERVAL_SEC = Number(process.env.ROTATE_INTERVAL_SEC || "600");
 const IP_HOLD_SEC = Number(process.env.IP_HOLD_SEC || "3000");
 const CREATE_ONLY = process.env.CREATE_ONLY === "1";
