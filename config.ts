@@ -57,7 +57,15 @@ const defaults = {
   BLOB_CACHE_SECONDS: "3600", // number of seconds to cache blobs
   ENABLE_RANDOM_MMR_UPDATE: "", // set to request MMR/rank tier updates after ranked matches
   MAXIMUM_AGE_SCENARIOS_ROWS: "4", // maximum allowed age of scenarios rows in weeks
-  EXPLORER_MAX_CONCURRENT: "2", // maximum /explorer queries running at once per process, further requests get a 503
+  EXPLORER_MAX_CONCURRENT: "2", // maximum /explorer and /query queries running at once per process, further requests get a 503
+  QUERY_LLM_API_URL: "", // OpenAI-compatible base URL for POST /api/query (e.g. https://api.openai.com/v1)
+  QUERY_LLM_API_KEY: "", // API key for the OpenAI-compatible LLM endpoint
+  QUERY_LLM_MODEL: "gpt-4o-mini", // model name for POST /api/query text-to-SQL
+  QUERY_LLM_TIMEOUT_MS: "10000", // timeout in ms for LLM text-to-SQL requests
+  QUERY_MAX_ROWS: "500", // maximum rows returned by POST /api/query
+  QUERY_SQL_CACHE_SECONDS: "86400", // seconds to cache generated SQL per normalized question
+  QUERY_RESULT_CACHE_SECONDS: "600", // seconds to cache query results in Redis
+  QUERY_ANON_DAILY_LIMIT: "20", // daily POST /api/query limit for anonymous (no API key) users
   ENABLE_API_LIMIT: "", // if truthy, API calls after exceeding API_FREE_LIMIT are blocked
   API_FREE_LIMIT: "3000", // number of api requests per day before 429 is returned. If using an API key, calls over this are charged.
   API_BILLING_UNIT: "100", // how many calls is equivalent to a unit of calls e.g. 100 calls per $0.01.

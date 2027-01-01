@@ -402,8 +402,10 @@ type PathVerbSpec = {
   operationId: string;
   summary: string;
   description: string;
+  deprecated?: boolean;
   tags: string[];
   parameters?: any[];
+  requestBody?: any;
   responses: {
     [key: number]: {
       description: string;
@@ -509,7 +511,13 @@ type MetricName =
   | "login"
   | "alias"
   | "inserter_timeout"
-  | "retriever_noretry";
+  | "retriever_noretry"
+  | "query_nl"
+  | "query_nl_cache_hit"
+  | "query_nl_llm_call"
+  | "query_nl_llm_retry"
+  | "query_nl_guard_reject"
+  | "query_nl_timeout";
 
 // Object to map player_slot to basic info
 type PGroup = {
