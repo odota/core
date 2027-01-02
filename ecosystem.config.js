@@ -99,6 +99,7 @@ let arr = [
     env: {
       POSTGRES_MAX_CONNECTIONS: "100",
       CLICKHOUSE_MAX_CONNECTIONS: "75",
+      INSERTER_PARALLELISM: "75",
     },
   },
   {
