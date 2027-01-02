@@ -98,6 +98,7 @@ let arr = [
     group: "backend",
     env: {
       POSTGRES_MAX_CONNECTIONS: "100",
+      CLICKHOUSE_MAX_CONNECTIONS: "75",
     },
   },
   {
