@@ -1,3 +1,4 @@
+import clickhouse from "../store/clickhouse.ts";
 import db from "../store/db.ts";
 import redis, {
   getRedisCountDay,
@@ -182,6 +183,18 @@ export async function buildStatus() {
         web_crash_last_day: async () => getRedisCountDay("web_crash"),
         secondary_scanner_last_day: async () =>
           getRedisCountDay("secondary_scanner"),
+        player_caches_rows: async () => {
+          const rows = await clickhouse.query<{ count: number }>(
+            `SELECT sum(rows) AS count FROM system.parts WHERE database = currentDatabase() AND table = 'player_caches' AND active`,
+          );
+          return Number(rows[0]?.count || 0);
+        },
+        player_caches_broken_parts: async () => {
+          const rows = await clickhouse.query<{ count: number }>(
+            `SELECT count() AS count FROM system.detached_parts WHERE database = currentDatabase() AND table = 'player_caches' AND reason LIKE 'broken%'`,
+          );
+          return Number(rows[0]?.count || 0);
+        },
       };
       return parallelPromise<Record<string, number>>(counts);
     },
