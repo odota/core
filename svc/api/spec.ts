@@ -50,6 +50,10 @@ import heroParams from "./requests/heroParams.ts";
 import leagueParams from "./requests/leagueParams.ts";
 import matchParams from "./requests/matchParams.ts";
 import playerParams from "./requests/playerParams.ts";
+import {
+  buildPublicMatchesQuery,
+  publicMatchParameters,
+} from "./requests/publicMatchParams.ts";
 import scenarioParams from "./requests/scenarioParams.ts";
 import teamParams from "./requests/teamParams.ts";
 import BenchmarksResponse from "./responses/BenchmarksResponse.ts";
@@ -998,12 +1002,14 @@ You can use the API without a key, but registering for a key allows increased ra
       get: {
         operationId: generateOperationId("get", "/publicMatches"),
         summary: "GET /publicMatches",
-        description: "Get list of randomly sampled public matches",
+        description:
+          "Get sampled public matches in descending match ID order. To page within a historical interval, keep your filters and pass the last returned match ID as less_than_match_id.",
         tags: ["public matches"],
         parameters: [
           { $ref: "#/components/parameters/lessThanMatchIdParam" },
           { $ref: "#/components/parameters/minRankParam" },
           { $ref: "#/components/parameters/maxRankParam" },
+          ...publicMatchParameters,
         ],
         responses: {
           200: {
@@ -1019,25 +1025,26 @@ You can use the API without a key, but registering for a key allows increased ra
               },
             },
           },
+          400: {
+            description: "Invalid public match filter or time range.",
+            content: {
+              "application/json; charset=utf-8": {
+                schema: {
+                  type: "object",
+                  required: ["error"],
+                  properties: { error: { type: "string" } },
+                },
+              },
+            },
+          },
         },
         route: () => "/publicMatches",
-        func: async (req, res, next) => {
-          const lessThan =
-            Number(req.query.less_than_match_id) || Number.MAX_SAFE_INTEGER;
-          const minRank = Math.min(Number(req.query.min_rank), 75) || 0;
-          const maxRank =
-            Math.max(Number(req.query.max_rank), 15) || Number.MAX_SAFE_INTEGER;
-          const { rows } = await db.query(
-            `
-          SELECT * FROM public_matches
-          WHERE match_id < $1
-          AND avg_rank_tier >= $2
-          AND avg_rank_tier <= $3
-          ORDER BY match_id DESC
-          LIMIT 100
-          `,
-            [lessThan, minRank, maxRank],
-          );
+        func: async (req, res) => {
+          const query = buildPublicMatchesQuery(req.query);
+          if (query.error !== undefined) {
+            return res.status(400).json({ error: query.error });
+          }
+          const { rows } = await db.query(query.text, query.values);
           return res.json(rows);
         },
       },

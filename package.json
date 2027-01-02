@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "start": "node index.ts",
-    "test": "node --test --test-concurrency 1 test/test.ts",
+    "test": "node --test --test-concurrency 1 test/test.ts test/publicMatches.test.ts",
     "build": "npm run typecheck",
     "typecheck": "tsc --project tsconfig.json",
     "lint": "eslint .",
